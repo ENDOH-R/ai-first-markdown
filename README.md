@@ -17,7 +17,7 @@ The viewer is built ahead of time. Editing a document requires only updating its
 
 ## Project documents
 
-The [design](DESIGN.md), [development plan and acceptance tests](PLAN.md), and [agent instructions](AGENTS.md) are in Japanese. See the [security policy](SECURITY.md) before publishing content.
+The [design](DESIGN.md) and [security policy](SECURITY.md) are in Japanese.
 
 ## License
 

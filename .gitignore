@@ -1,3 +1,7 @@
+# Local development notes
+/AGENTS.md
+/PLAN.md
+
 # Rust and generated viewer bindings
 /target/
 /site/viewer/ai1stmd.js

@@ -17,7 +17,7 @@ Markdownを一度公開すれば、AIはHTTPで原文を直接取得でき、人
 
 ## 開発資料
 
-[設計書](DESIGN.md) · [開発計画と受け入れ試験](PLAN.md) · [実装担当AIへの指示](AGENTS.md) · [セキュリティ方針](SECURITY.md)
+[設計書](DESIGN.md) · [セキュリティ方針](SECURITY.md)
 
 ## ライセンス
 
