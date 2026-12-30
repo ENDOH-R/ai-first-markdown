@@ -1,7 +1,3 @@
-# Local reference prototype
-/markdown-web-starter-fixed/
-/markdown-web-starter-fixed.zip
-
 # Rust and generated viewer bindings
 /target/
 /site/viewer/ai1stmd.js

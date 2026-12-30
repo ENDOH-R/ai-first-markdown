@@ -4,7 +4,7 @@
 
 Publish Markdown once. AI readers can fetch the original files over HTTP. People can read the same files in a browser, switch to the source, and share a page link.
 
-**Status** — The Rust/WebAssembly viewer is in design. No runnable viewer has been released yet.
+**Status** — The Rust/WebAssembly viewer is in early development. No runnable viewer has been released yet.
 
 ## How it works
 
@@ -17,7 +17,7 @@ The viewer is built ahead of time. Editing a document requires only updating its
 
 ## Project documents
 
-The [design](DESIGN.md), [migration plan and acceptance tests](PLAN.md), and [agent instructions](AGENTS.md) are in Japanese. See the [security policy](SECURITY.md) before publishing content.
+The [design](DESIGN.md), [development plan and acceptance tests](PLAN.md), and [agent instructions](AGENTS.md) are in Japanese. See the [security policy](SECURITY.md) before publishing content.
 
 ## License
 

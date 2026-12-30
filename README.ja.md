@@ -4,11 +4,11 @@
 
 Markdownを一度公開すれば、AIはHTTPで原文を直接取得でき、人間はブラウザで同じ文書の整形表示と原文を切り替えられます。
 
-**開発状況**　Rust/WebAssembly版は設計段階です。実行可能なビューアはまだ公開していません。
+**開発状況**　Rust/WebAssembly版は開発初期の段階です。実行可能なビューアはまだ公開していません。
 
 ## 配信の仕組み
 
-| 読者 | 新版で予定する取得経路 |
+| 読者 | 予定する取得経路 |
 |---|---|
 | AI・HTTPクライアント | llms.txt → docs/guide.md |
 | ブラウザ | index.html?page=docs/guide.md → Rust/WASMビューア → docs/guide.md |
@@ -17,7 +17,7 @@ Markdownを一度公開すれば、AIはHTTPで原文を直接取得でき、人
 
 ## 開発資料
 
-[設計書](DESIGN.md) · [移行計画と受け入れ試験](PLAN.md) · [実装担当AIへの指示](AGENTS.md) · [セキュリティ方針](SECURITY.md)
+[設計書](DESIGN.md) · [開発計画と受け入れ試験](PLAN.md) · [実装担当AIへの指示](AGENTS.md) · [セキュリティ方針](SECURITY.md)
 
 ## ライセンス
 
