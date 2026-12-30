@@ -1,6 +1,8 @@
 # Local development notes
 /AGENTS.md
 /PLAN.md
+/DESIGN.md
+/SECURITY.md
 
 # Rust and generated viewer bindings
 /target/

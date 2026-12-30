@@ -15,10 +15,6 @@ Publish Markdown once. AI readers can fetch the original files over HTTP. People
 
 The viewer is built ahead of time. Editing a document requires only updating its Markdown file. Maintain the optional discovery links in llms.txt by hand as pages change. A static host serves the files without a database or application server.
 
-## Project documents
-
-The [design](DESIGN.md) and [security policy](SECURITY.md) are in Japanese.
-
 ## License
 
 Choose either [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE). Third-party components retain their own licenses.
