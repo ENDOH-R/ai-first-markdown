@@ -1,0 +1,19 @@
+# Local reference prototype
+/markdown-web-starter-fixed/
+/markdown-web-starter-fixed.zip
+
+# Rust and generated viewer bindings
+/target/
+/site/viewer/ai1stmd.js
+/site/viewer/ai1stmd_bg.wasm
+/site/viewer/ai1stmd*.d.ts
+/site/viewer/snippets/
+
+# Local settings and credentials
+.DS_Store
+.env
+.env.*
+!.env.example
+.idea/
+.vscode/
+*.swp
