@@ -12,6 +12,8 @@ AIも同じMarkdownを直接取得できます。人が読むページとAIが�
 
 [表示例](https://endoh-r.github.io/ai-first-markdown/?page=docs/guide.md) · [同じ文書のMarkdown原文](https://endoh-r.github.io/ai-first-markdown/docs/guide.md)
 
+[![Markdownの整形表示を確認できる日本語デモを開く](docs/viewer.png)](https://endoh-r.github.io/ai-first-markdown/)
+
 ## ファイルの配置
 
 ZIPを解凍し、`site/index.md` を自分の文章に書き換えます。**`site/` の中身を、フォルダ構成ごと公開先に置きます。** トップページのURLが `https://example.com/` なら、`index.html` は `https://example.com/index.html` で開ける位置です。

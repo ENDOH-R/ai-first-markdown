@@ -12,6 +12,8 @@ AI clients can fetch the same Markdown directly. You maintain one copy of the te
 
 [Read the guide in the browser](https://endoh-r.github.io/ai-first-markdown/en/?page=docs/guide.md) · [View the same guide as Markdown](https://endoh-r.github.io/ai-first-markdown/en/docs/guide.md)
 
+[![Open the English demo showing the rendered Markdown page](docs/viewer-en.png)](https://endoh-r.github.io/ai-first-markdown/en/)
+
 ## Where to put the files
 
 Extract the ZIP and replace the sample text in `site/index.md`. **Copy the contents of `site/` into your publishing directory**, keeping the folder structure intact. If your home page is `https://example.com/`, the entry file should be at `https://example.com/index.html`.
