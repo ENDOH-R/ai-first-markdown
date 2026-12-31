@@ -6,24 +6,64 @@
 /PHASE*_REVIEW.md
 
 # Rust and generated viewer bindings
-/target/
+target/
+*.profraw
+*.profdata
 /site/viewer/ai1stmd.js
 /site/viewer/ai1stmd_bg.wasm
 /site/viewer/ai1stmd*.d.ts
 /site/viewer/snippets/
 
 # Local settings and credentials
-.DS_Store
 .env
 .env.*
 !.env.example
-.idea/
-.vscode/
-*.swp
 
 # Local distribution archives
 /dist/
 
-# Python test caches
+# OS metadata
+.DS_Store
+._*
+.AppleDouble
+.LSOverride
+.Spotlight-V100/
+.Trashes/
+.fseventsd/
+Thumbs.db
+Desktop.ini
+
+# Editors and temporary files
+.idea/
+.vscode/
+.fleet/
+*.swp
+*.swo
+*~
+*.tmp
+*.bak
+*.orig
+*.rej
+
+# Logs and coverage
+*.log
+.coverage
+.coverage.*
+htmlcov/
+
+# Python test and tool caches
 __pycache__/
-*.pyc
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.pyright/
+.ruff_cache/
+.venv/
+venv/
+
+# Node.js caches (the viewer itself has no Node runtime dependency)
+node_modules/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+.pnpm-debug.log*
