@@ -1,86 +1,45 @@
 # AI1stMD
 
-[English](README.md) · 作者 [ENDOH-R](https://github.com/ENDOH-R)
+[English](README.md) · [デモ](https://endoh-r.github.io/ai-first-markdown/) · [日本語版ZIP](https://github.com/ENDOH-R/ai-first-markdown/releases/download/v0.1.0/ai1stmd-0.1.0.zip) · [英語版ZIP](https://github.com/ENDOH-R/ai-first-markdown/releases/download/v0.1.0/ai1stmd-0.1.0-en.zip)
 
-Markdownを一度公開すれば、AIはHTTPで原文を直接取得でき、人間はブラウザで同じ文書の整形表示と原文を切り替えられます。
+## Markdownを更新するだけで公開できる
 
-[日本語デモ](https://endoh-r.github.io/ai-first-markdown/) · [英語デモ](https://endoh-r.github.io/ai-first-markdown/en/) · [日本語ZIP v0.1.0](https://github.com/ENDOH-R/ai-first-markdown/releases/download/v0.1.0/ai1stmd-0.1.0.zip) · [英語ZIP v0.1.0](https://github.com/ENDOH-R/ai-first-markdown/releases/download/v0.1.0/ai1stmd-0.1.0-en.zip) · [Markdown原文](https://endoh-r.github.io/ai-first-markdown/index.md) · [llms.txt](https://endoh-r.github.io/ai-first-markdown/llms.txt)
+たとえば、製品マニュアルの手順を1行直すとします。静的サイト生成ツールでMarkdownからHTMLを作る場合は、本文を修正し、サイトを再生成して、生成したファイルを公開します。
 
-[![整形表示の例](docs/viewer.png)](https://endoh-r.github.io/ai-first-markdown/)
+AI1stMDでは、**修正したMarkdownファイルをサーバーに上書きするだけ**です。配布ZIPに入っているビューアが、閲覧者のブラウザでMarkdownを読み込み、見出しや表、画像を表示します。本文の更新にビルドは不要です。
 
-## ビルド済みZIPを試す
+AIも同じMarkdownを直接取得できます。人が読むページとAIが読む原文を別々に更新する手間が省けます。サーバーは静的ファイルを配信するだけで、Rustやデータベースの導入も不要です。
 
-1. 空のフォルダに展開し、その中で `python3 -m http.server 8000 --bind 127.0.0.1 --directory site` を実行して[ローカルデモ](http://127.0.0.1:8000/)を開きます。ビューアは同梱済みです。`file://` での直接表示には対応していません。
-2. `site/index.md` を編集し、`site/docs/` にMarkdownを追加して `site/llms.txt` を更新します。再読み込みで反映され、ビルドは不要です。
-3. ルートまたはサブディレクトリに **`site/` の中身だけ** を配置します。全ファイルが公開されるので、下書きや秘密情報は別の場所に保管してください。`site/_headers` の設定を配備先のパスとホストの仕様に合わせ（後述のGitHub Pages・Cloudflare Pagesの注意も参照）、WASMを `application/wasm`、Markdownを `text/markdown; charset=utf-8` で配信します。文書のリダイレクトは避けてください。
-4. 再配布時は両ライセンスと `THIRD-PARTY-NOTICES.txt` を同梱してください。
+[表示例](https://endoh-r.github.io/ai-first-markdown/?page=docs/guide.md) · [同じ文書のMarkdown原文](https://endoh-r.github.io/ai-first-markdown/docs/guide.md)
 
-ビューアにはJavaScriptとWebAssemblyが必要です。起動スクリプトが8秒以内に始まらない場合、またはWASM初期化が15秒以内に終わらない場合は、原文と `llms.txt` への案内を表示します。期限後に初期化が完了しても、その案内を上書きせず本文も取得しません。Phase 2ではmacOS arm64でRustの43件とChromeの181項目（375pxエミュレーションを含む）が通過しました。Phase 3のブラウザ試験には遅延初期化と期限後応答の確認を追加しています。Safari、iOS実機、Firefox、Edge、実ホストは未検証です。原文と目次はJavaScriptなしで直接取得できます。
+## ファイルの配置
 
-## GitHub Pages・Cloudflare Pagesへの配備
+ZIPを解凍し、`site/index.md` を自分の文章に書き換えます。**`site/` の中身を、フォルダ構成ごと公開先に置きます。** トップページのURLが `https://example.com/` なら、`index.html` は `https://example.com/index.html` で開ける位置です。
 
-公開するのは **展開した `site/` の中身だけ** です。リポジトリ直下やZIPそのものを公開しないでください。`index.html`、Markdown、`llms.txt`、素材、`viewer/` を同じツリーに置きます。シェルは相対URLを使い、`index.html` のあるディレクトリを配備基点にするため、ホストのルートでも `/project/` のようなサブディレクトリでも動作します。`?page=...` をHTMLへ書き換えないでください。
+```text
+公開先/
+├── index.html     ビューアの入口
+├── index.md       トップページの本文
+├── docs/          個別のMarkdown文書
+├── assets/        画像など
+├── llms.txt       AI向けの文書一覧
+├── style.css      表示デザイン
+├── viewer/        ビルド済みビューア
+└── _headers       Cloudflare Pages用の配信設定
+```
+
+### 一般的なホスティング
+
+FTPやファイルマネージャーで、公開フォルダ（例 `public_html/`）に `site/` の中身をアップロードします。既存サイトの一部として公開するなら、`public_html/manual/` に置くと `https://example.com/manual/` で開けます。
 
 ### GitHub Pages
 
-- 展開した `site/` の中身を公開します。GitHub Actionsでは、そのディレクトリをPages成果物としてアップロードし（例：`actions/upload-pages-artifact` の `path: site`）、`actions/deploy-pages` で配備します。ブランチ公開では、公開用ブランチのルートまたはその `/docs` に中身を置き、リポジトリ直下をPagesの公開元に指定しないでください。ブランチ公開では公開ツリーに空の `.nojekyll` を置き、MarkdownがJekyllのページとして処理されないようにします。
-- プロジェクトサイトは `https://<owner>.github.io/<repo>/`、ユーザー／組織サイトは `https://<owner>.github.io/` に配備されます。どちらの基点も相対パスで動作します。独自ドメインはホスト名だけを変え、ビューアの相対パス規則は変わりません。
-- GitHub Pagesは `_headers` を解釈せず、MIMEと応答ヘッダーをホスト側で決めます。`.md` のURLはHTMLへ変換したページではなく元のMarkdownを返す必要があります。実際の `Content-Type` を確認し、必要な型を設定できない場合はヘッダー設定が可能なホストを選んでください。
-- `https://<owner>.github.io/<repo>/`、`.../?page=docs/guide.md`、`.../index.md`、`.../llms.txt`、`.../viewer/ai1stmd_bg.wasm` を確認します。ルート配備では `/<repo>` を省きます。MarkdownのURLは `curl -sSI` で確認し、`.html` への転送がないことも確かめます。
+公開用ブランチ（例 `gh-pages`）のルートに `site/` の中身と空の `.nojekyll` を置いてpushします。リポジトリの **Settings → Pages** で **Deploy from a branch** を選び、公開用ブランチと `/(root)` を指定して保存します。プロジェクトサイトのURLは `https://ユーザー名.github.io/リポジトリ名/` です。
 
 ### Cloudflare Pages
 
-- リポジトリを接続する場合はビルドコマンドを空にし、出力ディレクトリを `site` にします。または、展開した `site/` の中身をDirect Uploadで配備します。`index.html` は余分な `site/` 階層の下ではなく、配備ルート直下に置きます。
-- 通常は `https://<project>.pages.dev/` または独自ドメインのルートで公開されます。ビューアはサブディレクトリ基点にも対応しますが、Cloudflare Pages自体がその基点を提供するわけではありません。プロキシで `/project/` の下に置く場合は、ツリーを分割せず、全URLを再試験してください。
-- Cloudflare Pagesは配備ルートの `_headers` を読みます。サイトをサブパスに置く場合は、`_headers` の絶対パスのパターンを調整してください。`Content-Type` は拡張子から設定・正規化される場合があるため、ヘッダーの上書きが受け入れられたと仮定せず、配備後の応答を確認します。
-- `https://<project>.pages.dev/`、`.../?page=docs/guide.md`、`.../index.md`、`.../llms.txt`、`.../viewer/ai1stmd_bg.wasm` を確認します。`curl -sSI` で `text/markdown; charset=utf-8`、`text/plain; charset=utf-8`、`application/wasm` を確かめ、Markdownが転送やHTML表示になっていないことも確認します。
+Pagesの **Direct Upload** でプロジェクトを作成し、解凍した `site/` フォルダをドラッグ＆ドロップして公開します。公開先は `https://プロジェクト名.pages.dev/` です。
 
-## リポジトリから配布ZIPを作る
+---
 
-Python 3.9以上、Rust、後述のWASMターゲットと対応版wasm-bindgen CLIを用意し、`python3 -B scripts/package.py` を実行します。バインディングを再生成し、`dist/ai1stmd-<version>.zip` の空フォルダへの展開、危険なZIP内パスの拒否、同一入力からのバイト単位の再現性を検証します。ChromeとcurlのあるmacOSでは `--browser` を付けると展開したファイルを試験できます。CIではこの試験、検証済みZIPのワークフロー成果物への保存、独立した依存監査を実行します。リリースの自動公開は行いません。以降のビルド・試験手順はソース一式がある場合に使います。
-
-## リポジトリ構成
-
-| パス | 役割 |
-| --- | --- |
-| `crates/core` | UTF-8/BOM処理、Markdown解析、URL検証（ブラウザ非依存） |
-| `crates/viewer` | wasm-bindgenによるビューア。DOMは `createElement` と `textContent` だけで構築 |
-| `site/` | 静的シェル、サンプル文書、CSS、起動スクリプト。公開対象はこの中身だけ |
-
-`?page=docs/guide.md` で文書を選びます。本文の相対リンクと画像は表示中の文書を基準に解決し、配備基点の外へは出ません。不正な `page` は文書を取得する前に拒否します。テーマ切替と検索は後の段階で実装します。
-
-## 試験
-
-```sh
-cargo test
-cargo fmt --all --check
-cargo clippy --workspace --all-targets -- -D warnings
-python3 -B -m unittest discover -s tests
-```
-
-Pythonの配布試験は、空フォルダへの展開、危険なZIPエントリと重複の拒否、バイト単位の再現性、公開ファイル一覧、第三者ライセンス表示を確認します。ブラウザもネットワークも不要です。
-
-## ビューアをビルドして配信する
-
-ビルド済みWASMはリポジトリに含めていません。`site/` を配信する前にビルドしてください。
-
-```sh
-rustup target add wasm32-unknown-unknown
-cargo install wasm-bindgen-cli --version 0.2.131   # Cargo.lock の wasm-bindgen と一致させる
-cargo build -p ai1stmd-viewer --release --target wasm32-unknown-unknown
-wasm-bindgen target/wasm32-unknown-unknown/release/ai1stmd.wasm \
-  --target web --no-typescript --out-dir site/viewer --out-name ai1stmd
-python3 -m http.server -d site 8000 --bind 127.0.0.1
-```
-
-[ビューア](http://127.0.0.1:8000/)、[階層ページ](http://127.0.0.1:8000/?page=docs/guide.md)、[原文](http://127.0.0.1:8000/index.md)、[llms.txt](http://127.0.0.1:8000/llms.txt) を見比べられます。Pythonの簡易サーバは `charset=utf-8` を付けません。配備時は `site/_headers` に記載したMIME設定を行ってください。
-
-パスの検証後は、読み込みに失敗した場合も「原文ファイル」が対象文書を指します。JavaScript無効時やパスの検証前・検証失敗時は「トップの原文」から `index.md` を開けます。
-
-Google ChromeをインストールしたmacOSで、リポジトリ直下から `python3 -B tests/browser/run_tests.py` を実行すると、`site/` の一時コピーを `127.0.0.1:18741` で配信し、一時プロファイルでブラウザ試験を行います。10秒遅延しても成功する初期化と、15秒の期限後に応答する初期化（案内を維持し、Markdownを取得しない）を含みます。
-
-上限は文書1MiB、ネスト64段です。ページ指定と本文のローカル参照はASCIIに限り、ローカルのクエリ・フラグメントはMVPでは未対応です。生HTMLは文字として表示し、外部画像と `http`/`https` 以外のスキームのリンクは画像・リンクとして描画しません。
-
-## ライセンス
-
-[MIT](LICENSE-MIT) または [Apache-2.0](LICENSE-APACHE) を選択できます。第三者の配布物にはそれぞれのライセンスが適用されます。
+[利用・開発ガイド](https://github.com/ENDOH-R/ai-first-markdown/blob/main/docs/guide.ja.md) で文書の追加、配信設定、ローカルでの確認、ビルド、テスト、ライセンスを紹介しています。
