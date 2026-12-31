@@ -236,3 +236,5 @@ footer code {
   .sheet { padding: 1rem; }
   #document h1 { font-size: 1.45rem; }
 }
+
+.language { margin-left: auto; color: var(--accent); }
