@@ -4,13 +4,13 @@
 
 Publish Markdown once. AI readers can fetch the original files over HTTP. People can read the same files in a browser, switch to the source, and share a page link.
 
-[Live demo](https://endoh-r.github.io/ai-first-markdown/en/) · [Download ZIP v0.1.0](https://github.com/ENDOH-R/ai-first-markdown/releases/download/v0.1.0/ai1stmd-0.1.0.zip) · [Markdown source](https://endoh-r.github.io/ai-first-markdown/en/index.md) · [llms.txt](https://endoh-r.github.io/ai-first-markdown/en/llms.txt)
+[Live demo](https://endoh-r.github.io/ai-first-markdown/en/) · [English ZIP v0.1.0](https://github.com/ENDOH-R/ai-first-markdown/releases/download/v0.1.0/ai1stmd-0.1.0-en.zip) · [Japanese ZIP v0.1.0](https://github.com/ENDOH-R/ai-first-markdown/releases/download/v0.1.0/ai1stmd-0.1.0.zip) · [Markdown source](https://endoh-r.github.io/ai-first-markdown/en/index.md) · [llms.txt](https://endoh-r.github.io/ai-first-markdown/en/llms.txt)
 
 [![AI1stMD English preview with links to the guide and Markdown source](docs/viewer-en.png)](https://endoh-r.github.io/ai-first-markdown/en/)
 
 ## Try the prebuilt ZIP
 
-The v0.1.0 ZIP includes the Japanese sample and interface. The [English demo](https://endoh-r.github.io/ai-first-markdown/en/) uses translated controls and [English example documents](https://github.com/ENDOH-R/ai-first-markdown/tree/main/docs/demo-en).
+Choose the English or Japanese ZIP above. Both include a prebuilt viewer, sample documents and an AI index in the selected language.
 
 1. Extract the ZIP into an empty folder. From that folder run `python3 -m http.server 8000 --bind 127.0.0.1 --directory site` and open [the local demo](http://127.0.0.1:8000/). The ZIP includes the viewer. Opening HTML via `file://` is unsupported.
 2. Edit `site/index.md`, add Markdown under `site/docs/` and update `site/llms.txt`. Refresh to see changes. No build is needed.
