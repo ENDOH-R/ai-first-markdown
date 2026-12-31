@@ -1,0 +1,40 @@
+[package]
+name = "ai1stmd-viewer"
+description = "Rust/WASM viewer for AI1stMD"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "ai1stmd"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+ai1stmd-core = { path = "../core" }
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+js-sys = "0.3"
+
+[dependencies.web-sys]
+version = "0.3"
+features = [
+  "AbortController",
+  "AbortSignal",
+  "Document",
+  "Element",
+  "Event",
+  "EventTarget",
+  "Headers",
+  "Location",
+  "Node",
+  "Request",
+  "RequestCache",
+  "RequestInit",
+  "RequestRedirect",
+  "ReadableStream",
+  "ReadableStreamDefaultReader",
+  "Response",
+  "Text",
+  "Window",
+]

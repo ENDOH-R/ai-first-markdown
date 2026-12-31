@@ -1,0 +1,13 @@
+[package]
+name = "ai1stmd-core"
+description = "Markdown decoding, parsing and URL policy for AI1stMD"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "ai1stmd_core"
+
+[dependencies]
+pulldown-cmark = { version = "0.13", default-features = false }

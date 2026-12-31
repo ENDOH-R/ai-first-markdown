@@ -3,6 +3,7 @@
 /PLAN.md
 /DESIGN.md
 /SECURITY.md
+/PHASE*_REVIEW.md
 
 # Rust and generated viewer bindings
 /target/
@@ -19,3 +20,10 @@
 .idea/
 .vscode/
 *.swp
+
+# Local distribution archives
+/dist/
+
+# Python test caches
+__pycache__/
+*.pyc
