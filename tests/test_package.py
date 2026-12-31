@@ -101,6 +101,18 @@ class DistributionTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             archive_bytes({"site/empty": b""})
 
+    def test_security_headers_are_declared(self):
+        headers = (ROOT / "site" / "_headers").read_text(encoding="utf-8")
+        self.assertIn("/*", headers.splitlines())
+        for line in (
+            "X-Content-Type-Options: nosniff",
+            "Referrer-Policy: strict-origin-when-cross-origin",
+            "Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=(), usb=()",
+            "X-Frame-Options: DENY",
+            "Content-Security-Policy: frame-ancestors 'none'",
+        ):
+            self.assertIn(line, headers)
+
     def test_site_manifest_covers_existing_public_files(self):
         self.assertEqual(len(SITE), len(set(SITE)))
         for name in SITE:

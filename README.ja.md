@@ -27,21 +27,21 @@ ZIPを解凍し、`site/index.md` を自分の文章に書き換えます。**`s
 ├── llms.txt       AI向けの文書一覧
 ├── style.css      表示デザイン
 ├── viewer/        ビルド済みビューア
-└── _headers       Cloudflare Pages用の配信設定
+└── _headers       MIMEとセキュリティヘッダーの設定
 ```
 
 ### 一般的なホスティング
 
-FTPやファイルマネージャーで、公開フォルダ（例 `public_html/`）に `site/` の中身をアップロードします。既存サイトの一部として公開するなら、`public_html/manual/` に置くと `https://example.com/manual/` で開けます。
+FTPやファイルマネージャーで、公開フォルダ（例 `public_html/`）に `site/` の中身をアップロードします。ホストの設定で `site/_headers` のMIMEとセキュリティヘッダーを反映してください。既存サイトの一部として公開するなら、`public_html/manual/` に置くと `https://example.com/manual/` で開けます。
 
 ### GitHub Pages
 
-公開用ブランチ（例 `gh-pages`）のルートに `site/` の中身と空の `.nojekyll` を置いてpushします。リポジトリの **Settings → Pages** で **Deploy from a branch** を選び、公開用ブランチと `/(root)` を指定して保存します。プロジェクトサイトのURLは `https://ユーザー名.github.io/リポジトリ名/` です。
+公開用ブランチ（例 `gh-pages`）のルートに `site/` の中身と空の `.nojekyll` を置いてpushします。リポジトリの **Settings → Pages** で **Deploy from a branch** を選び、公開用ブランチと `/(root)` を指定して保存します。プロジェクトサイトのURLは `https://ユーザー名.github.io/リポジトリ名/` です。GitHub Pagesは `_headers` を解釈しません。同梱のセキュリティヘッダーが必要な場合は、応答ヘッダーを設定できるホストまたはプロキシを使ってください。
 
 ### Cloudflare Pages
 
-Pagesの **Direct Upload** でプロジェクトを作成し、解凍した `site/` フォルダをドラッグ＆ドロップして公開します。公開先は `https://プロジェクト名.pages.dev/` です。
+Pagesの **Direct Upload** でプロジェクトを作成し、解凍した `site/` フォルダをドラッグ＆ドロップして公開します。公開先は `https://プロジェクト名.pages.dev/` です。Cloudflare Pagesは `_headers` を読み、このパッケージのMIMEとセキュリティヘッダーを適用します。公開後に `curl -sSI` で確認してください。
 
 ---
 
-[利用・開発ガイド](https://github.com/ENDOH-R/ai-first-markdown/blob/main/docs/guide.ja.md) で文書の追加、配信設定、ローカルでの確認、ビルド、テスト、ライセンスを紹介しています。
+[利用・開発ガイド](https://github.com/ENDOH-R/ai-first-markdown/blob/main/docs/guide.ja.md) で文書の追加、配信設定、ローカルでの確認、ビルド、テスト、ライセンスを紹介しています。セキュリティ報告は[セキュリティ方針](SECURITY.md)に従ってください。

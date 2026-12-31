@@ -27,21 +27,21 @@ Publishing directory/
 ├── llms.txt       Document index for AI clients
 ├── style.css      Page styling
 ├── viewer/        Prebuilt viewer
-└── _headers       Cloudflare Pages settings
+└── _headers       MIME and security headers
 ```
 
 ### Standard web hosting
 
-Use FTP or your host’s file manager to upload the contents of `site/` to the public directory, often called `public_html/`. To add a manual to an existing site, upload them to `public_html/manual/` and open `https://example.com/manual/`.
+Use FTP or your host’s file manager to upload the contents of `site/` to the public directory, often called `public_html/`. Configure the MIME and security headers from `site/_headers` in the host’s settings. To add a manual to an existing site, upload them to `public_html/manual/` and open `https://example.com/manual/`.
 
 ### GitHub Pages
 
-Put the contents of `site/` and an empty `.nojekyll` file at the root of a publishing branch such as `gh-pages`. Push the branch. In **Settings → Pages**, select **Deploy from a branch**, choose that branch and `/(root)`, then save. A project site opens at `https://<owner>.github.io/<repository>/`.
+Put the contents of `site/` and an empty `.nojekyll` file at the root of a publishing branch such as `gh-pages`. Push the branch. In **Settings → Pages**, select **Deploy from a branch**, choose that branch and `/(root)`, then save. A project site opens at `https://<owner>.github.io/<repository>/`. GitHub Pages ignores `_headers`; use a host or proxy that allows response-header configuration if you need the bundled security headers.
 
 ### Cloudflare Pages
 
-Create a Pages project using **Direct Upload**. Drag the extracted `site/` folder into the upload area and deploy it. Open `https://<project>.pages.dev/`.
+Create a Pages project using **Direct Upload**. Drag the extracted `site/` folder into the upload area and deploy it. Open `https://<project>.pages.dev/`. Cloudflare Pages reads `_headers`, including the MIME and security headers in this package; verify them after deployment with `curl -sSI`.
 
 ---
 
-The [user and developer guide](https://github.com/ENDOH-R/ai-first-markdown/blob/main/docs/guide.md) covers adding pages, hosting settings, local preview, builds, tests, and licensing.
+The [user and developer guide](https://github.com/ENDOH-R/ai-first-markdown/blob/main/docs/guide.md) covers adding pages, hosting settings, local preview, builds, tests, and licensing. Security reports are handled under the [security policy](SECURITY.md).

@@ -3,12 +3,16 @@ on: [push, pull_request, workflow_dispatch]
 permissions:
   contents: read
 
+env:
+  WASM_BINDGEN_VERSION: "0.2.131"
+  CARGO_AUDIT_VERSION: "0.21.2"
+
 jobs:
   distribution:
     runs-on: macos-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
         with:
           persist-credentials: false
       - name: Prepare Rust
@@ -23,10 +27,10 @@ jobs:
           python3 -B -m unittest discover -s tests
       - name: Build and test the extracted distribution in Chrome
         run: |
-          cargo install wasm-bindgen-cli --version 0.2.131 --locked
+          cargo install wasm-bindgen-cli --version "$WASM_BINDGEN_VERSION" --locked
           python3 -B scripts/package.py --browser
       - name: Upload the verified distribution
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: ai1stmd-distribution
           path: dist/*.zip
@@ -36,8 +40,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
         with:
           persist-credentials: false
-      - run: cargo install cargo-audit --locked
+      - run: cargo install cargo-audit --version "$CARGO_AUDIT_VERSION" --locked
       - run: cargo audit

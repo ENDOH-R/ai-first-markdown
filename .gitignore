@@ -1,8 +1,8 @@
 # Local development notes
+# SECURITY.md is intentionally public; keep the other local notes ignored.
 /AGENTS.md
 /PLAN.md
 /DESIGN.md
-/SECURITY.md
 /PHASE*_REVIEW.md
 
 # Rust and generated viewer bindings

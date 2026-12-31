@@ -18,7 +18,7 @@ SITE = (
     "docs/guide.md", "docs/next.md", "docs/overview.md", "assets/flow.svg",
     "viewer/bootstrap.js", "viewer/fallback.js",
 )
-DOCS = ("README.md", "README.ja.md", "LICENSE-APACHE", "LICENSE-MIT")
+DOCS = ("README.md", "README.ja.md", "SECURITY.md", "LICENSE-APACHE", "LICENSE-MIT")
 BINDINGS = ("ai1stmd.js", "ai1stmd_bg.wasm")
 LICENSE_PREFIXES = ("LICENSE", "LICENCE", "COPYING", "COPYRIGHT", "NOTICE", "UNLICENSE")
 
