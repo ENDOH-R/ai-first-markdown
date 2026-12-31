@@ -1,0 +1,10 @@
+# AI1stMD
+
+> A static Markdown site with a Rust/WebAssembly viewer.
+
+## Documents
+
+- [Home](./index.md): Explore the preview and source views.
+- [Overview](./docs/overview.md): Learn how documents are served.
+- [Guide](./docs/guide.md): Publish a site and add pages.
+- [Checklist](./docs/next.md): Verify a deployment.

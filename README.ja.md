@@ -4,9 +4,9 @@
 
 Markdownを一度公開すれば、AIはHTTPで原文を直接取得でき、人間はブラウザで同じ文書の整形表示と原文を切り替えられます。
 
-[デモ](https://endoh-r.github.io/ai-first-markdown/) · [配布ZIP v0.1.0](https://github.com/ENDOH-R/ai-first-markdown/releases/download/v0.1.0/ai1stmd-0.1.0.zip) · [Markdown原文](https://endoh-r.github.io/ai-first-markdown/index.md) · [llms.txt](https://endoh-r.github.io/ai-first-markdown/llms.txt)
+[日本語デモ](https://endoh-r.github.io/ai-first-markdown/) · [英語デモ](https://endoh-r.github.io/ai-first-markdown/en/) · [配布ZIP v0.1.0](https://github.com/ENDOH-R/ai-first-markdown/releases/download/v0.1.0/ai1stmd-0.1.0.zip) · [Markdown原文](https://endoh-r.github.io/ai-first-markdown/index.md) · [llms.txt](https://endoh-r.github.io/ai-first-markdown/llms.txt)
 
-![整形表示の例](https://github.com/ENDOH-R/ai-first-markdown/raw/v0.1.0/docs/viewer.png)
+[![整形表示の例](docs/viewer.png)](https://endoh-r.github.io/ai-first-markdown/)
 
 ## ビルド済みZIPを試す
 
