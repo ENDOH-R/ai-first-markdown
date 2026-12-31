@@ -5,7 +5,7 @@ permissions:
 
 env:
   WASM_BINDGEN_VERSION: "0.2.131"
-  CARGO_AUDIT_VERSION: "0.21.2"
+  CARGO_AUDIT_VERSION: "0.23.0"
 
 jobs:
   distribution:
