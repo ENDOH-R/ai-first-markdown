@@ -42,6 +42,14 @@ Put the contents of `site/` and an empty `.nojekyll` file at the root of a publi
 
 Create a Pages project using **Direct Upload**. Drag the extracted `site/` folder into the upload area and deploy it. Open `https://<project>.pages.dev/`. Cloudflare Pages reads `_headers`, including the MIME and security headers in this package; verify them after deployment with `curl -sSI`.
 
+## Five reasons we think AI1stMD has room to grow
+
+1. **People and AI share one source.** Correct a step in a manual and the change appears in both the browser view and the Markdown an AI client retrieves.
+2. **Small edits stay small.** Even in a 100-page manual, fixing a typo on one page takes a single file upload.
+3. **AI tools can find relevant documents.** Group links by task in [llms.txt](https://endoh-r.github.io/ai-first-markdown/en/llms.txt) so tools that read the index can fetch the relevant Markdown directly.
+4. **You can change hosts.** Start in a subdirectory of your existing website and keep the same folder structure if you move.
+5. **Your writing can outlast the viewer.** Ordinary Markdown files can support future features such as search or a table of contents. You can also open them in another editor today.
+
 ---
 
 The [user and developer guide](https://github.com/ENDOH-R/ai-first-markdown/blob/main/docs/guide.md) covers adding pages, hosting settings, local preview, builds, tests, and licensing. Security reports are handled under the [security policy](SECURITY.md).
