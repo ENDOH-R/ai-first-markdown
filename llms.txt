@@ -1,0 +1,15 @@
+# AI1stMD
+
+> AI-first publishing with Markdown as the source of truth and a Rust/WASM viewer for humans.
+
+## Documents
+
+- [Home](./index.md): AI1stMDの概要、仕組み、表示確認用の要素
+- [Overview](./docs/overview.md): プロジェクトの概要
+- [Guide](./docs/guide.md): 相対リンク、画像、長い表とコードの確認
+- [Next](./docs/next.md): 履歴移動の確認用ページ
+
+## Notes
+
+- 本文は入力された Markdown のまま配信されます。HTML や DOM の変換は行いません。
+- ビューアは `index.html` から対象の Markdown を取得し、ブラウザ内で安全な要素だけを組み立てます。
