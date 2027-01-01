@@ -2,7 +2,7 @@
 
 This page comes from a single Markdown file. Select **Markdown** above to see the text behind it, then switch back to **Preview**. Both views use the same download.
 
-[Read the guide](./docs/guide.md) · [How it works](./docs/overview.md) · [Download English ZIP](https://github.com/ENDOH-R/ai-first-markdown/releases/download/v0.3.0/ai1stmd-0.3.0-en.zip)
+[Read the guide](./docs/guide.md) · [How it works](./docs/overview.md) · [Download English ZIP](https://github.com/ENDOH-R/ai-first-markdown/releases/download/v0.4.0/ai1stmd-0.4.0-en.zip)
 
 ## Two ways to read the same file
 
