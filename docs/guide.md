@@ -11,6 +11,14 @@
 
 The viewer needs JavaScript and WebAssembly. If the startup script does not begin within 8 seconds, or WASM initialization does not finish within 15 seconds, the viewer shows a hint pointing to the original Markdown and `llms.txt`. Initialization that completes after the deadline does not replace that hint or fetch the document. Markdown files and the index are directly readable without JavaScript.
 
+## Search, themes and code copying in the development build
+
+These features are unavailable in the v0.2.0 release.
+
+- **Search** the titles and Markdown source of the first 50 listed documents, up to 5 MiB in total. Queries stay in your browser. Reload the page to search updated files.
+- **Theme** defaults to Auto and follows your system appearance. Choose Light or Dark to keep a fixed theme. If your browser allows storage, other pages on the same origin remember your choice.
+- **Copy** beside a rendered code block copies its text with indentation and line breaks. If your browser blocks clipboard access, press ⌘C or Ctrl+C to copy the selected code.
+
 ## Add a document
 
 Create `site/docs/notes.md` and add `[Notes](./docs/notes.md)` to `site/index.md`. The viewer opens it at `?page=docs/notes.md`. Add the direct link `[Notes](./docs/notes.md)` to `site/llms.txt` for AI clients. To include an image from `site/assets/photo.jpg` in your notes, use `![Photo description](../assets/photo.jpg)`.
@@ -18,6 +26,24 @@ Create `site/docs/notes.md` and add `[Notes](./docs/notes.md)` to `site/index.md
 Links under `## Documents` in `site/llms.txt` become the document list in the viewer. Each visit fetches only `llms.txt`, beside the article, to build it. External URLs, absolute paths, non-Markdown targets, and links with a query or fragment are ignored, and a document missing from the list still opens through `?page=` or a link in the text. When `llms.txt` is absent, empty, malformed, or larger than 64 KiB the list stays hidden and the article and source view are unchanged. The open document is shown in bold and underlined, and on a phone the list folds behind its summary.
 
 The list keeps the first 50 entries: a repeated target keeps its first entry, and later entries are not shown. A label longer than 120 characters is shortened with `…`. A document left out of the list still opens from `llms.txt`, from a direct `?page=...` link, or from a link in the text.
+
+### Update a step in a product manual
+
+In the development build, create two files in `site/docs/` for a fictional desk lamp manual.
+
+- Start `操作手順.md` with `# Setup and switching on`. Leave a blank line and write “Press the round button to switch the lamp on.”
+- Start `care.md` with `## Everyday care`. Leave a blank line and write “Wipe the lens with a dry, soft cloth in small circles.”
+
+Add these two lines under the existing `## Documents` heading in `site/llms.txt`. You can write the Japanese filename as it appears on disk.
+
+```markdown
+- [Setup](./docs/操作手順.md)
+- [Care](./docs/care.md)
+```
+
+Open **Setup** from the list and search for “in small circles”. Open **Care** from the results, click the `#` beside **Everyday care**, and share the URL from the address bar.
+
+Replace “in small circles” with “in long even strokes” and upload just `docs/care.md`. Keep the heading text to preserve the shared URL. If the page is already open, reload it before searching for “long even strokes”. Follow the source link to check the updated Markdown.
 
 ## Heading links and the in-page contents
 
@@ -80,7 +106,7 @@ Both languages ship the same WASM binary. The viewer reads `document.documentEle
 | `crates/viewer` | wasm-bindgen viewer; builds the DOM with `createElement`/`textContent` |
 | `site/` | Static shell, sample document, styles and startup scripts — the only publish target |
 
-Pages are selected with `?page=docs/guide.md`; relative links and images resolve against the displayed document and stay inside the deployment base. Invalid `page` values are rejected before any document request. Themes and search are planned for later phases.
+Pages are selected with `?page=docs/guide.md`; relative links and images resolve against the displayed document and stay inside the deployment base. Invalid `page` values are rejected before any document request.
 
 ## Tests
 

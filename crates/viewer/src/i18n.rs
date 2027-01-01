@@ -73,6 +73,24 @@ define_strings!(
     decode_too_large,
     decode_invalid_utf8,
     parse_too_deep,
+    search_label,
+    search_placeholder,
+    search_clear,
+    search_results,
+    search_empty,
+    search_running,
+    search_none,
+    search_found,
+    search_failed,
+    search_truncated_index,
+    search_truncated_bytes,
+    theme_label,
+    theme_auto,
+    theme_light,
+    theme_dark,
+    copy_code,
+    copy_done,
+    copy_manual,
 );
 
 pub const JA: Strings = Strings {
@@ -106,6 +124,24 @@ pub const JA: Strings = Strings {
     decode_too_large: "文書が大きすぎます（{size} バイト、上限 {max} バイト）",
     decode_invalid_utf8: "文書が UTF-8 として不正です",
     parse_too_deep: "文書のネストが深すぎます（上限 {limit} 段）",
+    search_label: "文書を検索",
+    search_placeholder: "文書名や本文を検索",
+    search_clear: "検索を中止",
+    search_results: "検索結果",
+    search_empty: "文字を入力すると、一覧にある文書の名前と本文から探します。",
+    search_running: "検索中…",
+    search_none: "一致する文書はありません。",
+    search_found: "{count} 件の文書が一致しました。",
+    search_failed: "{count} 件の文書を取得できなかったため、結果は一部です。",
+    search_truncated_index: "AI向け目次が上限（{max} 件）を超えているため、先頭の一覧だけを検索します。",
+    search_truncated_bytes: "本文の読み込みが上限（{max} バイト）に達したため、一部の文書は検索していません。",
+    theme_label: "テーマ",
+    theme_auto: "自動",
+    theme_light: "ライト",
+    theme_dark: "ダーク",
+    copy_code: "コピー",
+    copy_done: "コピーしました",
+    copy_manual: "手動で選択してください",
 };
 
 pub const EN: Strings = Strings {
@@ -139,6 +175,24 @@ pub const EN: Strings = Strings {
     decode_too_large: "Document too large ({size} bytes, limit {max} bytes)",
     decode_invalid_utf8: "Invalid UTF-8",
     parse_too_deep: "Nesting exceeds {limit} levels",
+    search_label: "Search documents",
+    search_placeholder: "Search titles and text",
+    search_clear: "Stop searching",
+    search_results: "Search results",
+    search_empty: "Type to search the names and text of the listed documents.",
+    search_running: "Searching…",
+    search_none: "No matching documents.",
+    search_found: "Matching documents: {count}.",
+    search_failed: "Some documents could not be loaded ({count}), so these results are incomplete.",
+    search_truncated_index: "The AI index lists more than {max} documents, so only the first entries are searched.",
+    search_truncated_bytes: "Reading stopped at the {max}-byte limit, so some documents were not searched.",
+    theme_label: "Theme",
+    theme_auto: "Auto",
+    theme_light: "Light",
+    theme_dark: "Dark",
+    copy_code: "Copy",
+    copy_done: "Copied",
+    copy_manual: "Select the code manually",
 };
 
 pub fn strings(lang: Lang) -> &'static Strings {
@@ -195,6 +249,24 @@ impl Strings {
     pub fn size_limit(&self) -> String {
         self.size_limit
             .replace("{max}", &MAX_DOCUMENT_BYTES.to_string())
+    }
+
+    pub fn search_found(&self, count: usize) -> String {
+        self.search_found.replace("{count}", &count.to_string())
+    }
+
+    pub fn search_failed(&self, count: usize) -> String {
+        self.search_failed.replace("{count}", &count.to_string())
+    }
+
+    pub fn search_truncated_index(&self, max: usize) -> String {
+        self.search_truncated_index
+            .replace("{max}", &max.to_string())
+    }
+
+    pub fn search_truncated_bytes(&self, max: usize) -> String {
+        self.search_truncated_bytes
+            .replace("{max}", &max.to_string())
     }
 }
 

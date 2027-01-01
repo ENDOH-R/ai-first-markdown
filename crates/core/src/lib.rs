@@ -9,6 +9,7 @@
 mod anchors;
 mod documents;
 mod page;
+mod search;
 mod segment;
 mod url;
 
@@ -18,10 +19,15 @@ pub use anchors::{
     TOC_FIRST_LEVEL, TOC_LAST_LEVEL,
 };
 pub use documents::{
-    document_index, parse_document_index, DocumentEntry, IndexError, DOCUMENTS_HEADING,
-    MAX_INDEX_BYTES, MAX_INDEX_ENTRIES, MAX_INDEX_TITLE_CHARS,
+    document_index, document_index_report, parse_document_index, parse_document_index_report,
+    DocumentEntry, DocumentIndex, IndexError, DOCUMENTS_HEADING, MAX_INDEX_BYTES,
+    MAX_INDEX_ENTRIES, MAX_INDEX_TITLE_CHARS,
 };
 pub use page::{page_from_search, resolve_links, DocumentPath, PageError, INDEX_DOCUMENT};
+pub use search::{
+    find_folded, fold_ascii, match_document, match_folded, query_needle, snippet_at, DocumentMatch,
+    Snippet, MAX_SEARCH_BYTES, MAX_SEARCH_DOCUMENTS, MAX_SNIPPET_CHARS, SNIPPET_LEAD_CHARS,
+};
 pub use url::{sanitize_url, UrlContext};
 
 use pulldown_cmark::{

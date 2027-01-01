@@ -115,6 +115,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.close_connection = True
             return
 
+        if path.startswith("/slowdocs/") and path.endswith(".md"):
+            # Phase 5A: a document that is still on its way when the reader
+            # clears the search, so a cancellation has something to abort.
+            time.sleep(2.5)
+
         if path == "/slownav/llms.txt":
             # Phase 4C: a slow index must arrive after the article, not hold it.
             time.sleep(6.0)

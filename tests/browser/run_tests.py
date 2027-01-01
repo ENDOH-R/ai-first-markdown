@@ -8,6 +8,7 @@ import sys
 import time
 
 from pathlib import Path
+from urllib.parse import unquote
 import tempfile
 import server_control
 from cdp import Browser, CDPError
@@ -148,11 +149,41 @@ SNAPSHOT = """
         hidden: nav.hidden,
         open: details.open,
         summary: details.querySelector("summary").textContent.trim(),
-        items: [...nav.querySelectorAll("a")].map(a => ({
+        items: [...nav.querySelectorAll("details a")].map(a => ({
           text: a.textContent.trim(),
           resolved: absolute(a.getAttribute("href")),
           current: a.getAttribute("aria-current")
         }))
+      };
+    })(),
+    searchPanel: (() => {
+      const nav = byId("documents");
+      const root = nav ? nav.querySelector("search") : null;
+      if (!root) return null;
+      const input = root.querySelector("input");
+      const status = root.querySelector("p");
+      const list = root.querySelector("ul");
+      return {
+        state: root.getAttribute("data-state"),
+        failed: Number(root.getAttribute("data-failed") || "0"),
+        truncated: root.getAttribute("data-truncated"),
+        label: (root.querySelector("label") || {}).textContent || "",
+        placeholder: input ? input.getAttribute("placeholder") : null,
+        ariaControls: input ? input.getAttribute("aria-controls") : null,
+        statusRole: status ? status.getAttribute("role") : null,
+        statusText: status ? status.textContent.trim() : null,
+        listHidden: list ? list.hidden : null,
+        results: list ? [...list.querySelectorAll("li")].map(item => {
+          const link = item.querySelector("a");
+          const snippet = item.querySelector("p");
+          return {
+            title: link ? link.textContent : null,
+            href: link ? link.getAttribute("href") : null,
+            resolved: link ? absolute(link.getAttribute("href")) : null,
+            current: link ? link.getAttribute("aria-current") : null,
+            snippet: snippet ? snippet.textContent : null
+          };
+        }) : []
       };
     })(),
     toc: (() => {
@@ -163,7 +194,7 @@ SNAPSHOT = """
         hidden: nav.hidden,
         open: details.open,
         summary: details.querySelector("summary").textContent.trim(),
-        items: [...nav.querySelectorAll("a")].map(a => ({
+        items: [...nav.querySelectorAll("details a")].map(a => ({
           text: a.textContent.trim(),
           fragment: a.getAttribute("href"),
           resolved: absolute(a.getAttribute("href")),
@@ -1480,6 +1511,399 @@ def check_broken_image(session, browser):
         browser.call("Emulation.clearDeviceMetricsOverride", {}, session)
 
 
+SEARCH_TYPE = """
+(() => {
+  const input = document.querySelector("#documents search input");
+  if (!input) return false;
+  input.focus();
+  const fire = (value) => {
+    input.value = value;
+    input.dispatchEvent(new Event("input", {bubbles: true}));
+  };
+  %s
+  return true;
+})()
+"""
+
+
+def type_search(session, browser, value):
+    """Type into the search box, exactly as a reader's key presses would."""
+    return browser.evaluate(
+        session, SEARCH_TYPE % ("fire(" + json.dumps(value) + "); return true;"))
+
+
+def clear_search(session, browser):
+    return browser.evaluate(
+        session,
+        "(() => { const button = document.querySelector('#documents search button');"
+        " if (!button) return false; button.click(); return true; })()",
+    )
+
+
+def search_state(session, browser):
+    return snapshot(session, browser)["searchPanel"]
+
+
+def wait_search(session, browser, timeout=30.0):
+    """Wait until the search is no longer loading."""
+    deadline = time.time() + timeout
+    value = None
+    while time.time() < deadline:
+        try:
+            value = search_state(session, browser)
+        except CDPError:
+            value = None
+        if value and value["state"] not in ("running", None):
+            return value
+        time.sleep(0.05)
+    return value
+
+
+def wait_request(path, count, timeout=10.0):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if request_count(path) >= count:
+            return request_count(path)
+        time.sleep(0.05)
+    return request_count(path)
+
+
+def snippets(search):
+    return [row["snippet"] for row in (search["results"] if search else [])]
+
+
+def click_search_result(session, browser, resolved):
+    """Click the result whose absolute link is exactly `resolved`."""
+    expression = """(() => {
+      const wanted = %s;
+      const link = [...document.querySelectorAll("#search-results a")]
+        .find(a => a.href === wanted);
+      if (!link) return false;
+      link.click();
+      return true;
+    })()""" % json.dumps(resolved)
+    return browser.evaluate(session, expression)
+
+
+def check_search(session, browser):
+    """Phase 5A: search reads only the listed documents, on demand.
+
+    The list is the Phase 4C index, so a search can never name a target the
+    page rules reject. It stays lazy: nothing is read for a blank input, the
+    open document is not read again, and a repeated query is answered from
+    memory. Results are plain text from the document itself.
+    """
+    spec = LANGUAGE_EXPECTED["ja"]["search"]
+    navigate(session, browser, page_url("/project/", "docs/guide.md"))
+    record("検索: 一覧と検索欄を表示",
+           wait_documents(session, browser) is not None and search_state(session, browser),
+           search_state(session, browser))
+    if search_state(session, browser) is None:
+        return
+    record("検索: 日本語の表示名",
+           search_state(session, browser)["label"] == spec["label"] and
+           search_state(session, browser)["placeholder"] == spec["placeholder"] and
+           search_state(session, browser)["statusRole"] == "status",
+           search_state(session, browser))
+
+    # --- lazy: a blank input reads nothing ----------------------------
+    reset_log()
+    type_search(session, browser, "")
+    type_search(session, browser, "   ")
+    time.sleep(0.5)
+    state = search_state(session, browser)
+    record("検索: 空の入力では取得しない",
+           md_requests() == [] and state is not None and state["state"] == "idle" and
+           state["statusText"] == spec["empty"] and state["results"] == [],
+           (md_requests(), state))
+
+    # --- one query, one read per listed document ----------------------
+    reset_log()
+    type_search(session, browser, "相対リンク")
+    found = wait_search(session, browser)
+    titles = [row["title"] for row in found["results"]] if found else []
+    record("検索: 本文の部分一致",
+           found is not None and found["state"] == "results" and "Guide" in titles,
+           (found, titles))
+    record("検索: 一致箇所の抜粋",
+           any("相対リンク" in (snippet or "") for snippet in snippets(found)), snippets(found))
+    record("検索: 抜粋は上限内",
+           all(len(snippet) <= 162 for snippet in snippets(found) if snippet),
+           [len(snippet) for snippet in snippets(found) if snippet])
+    record("検索: 開いている本文は再取得しない",
+           request_count("/project/docs/guide.md") == 0, md_requests())
+    record("検索: 一覧の文書だけを取得",
+           all(line in ("GET /project/index.md", "GET /project/docs/overview.md",
+                        "GET /project/docs/next.md") for line in md_requests()) and
+           len(md_requests()) == 3, md_requests())
+    destinations = {ORIGIN + "/project/?page=" + target for target in DOCUMENTS_TARGETS}
+    rows = found["results"] if found else []
+    record("検索: 結果は検証済みの ?page= だけ",
+           found is not None and
+           all((row["href"] or "").startswith("./?page=") and row["resolved"] in destinations
+               for row in rows),
+           [row["resolved"] for row in rows])
+    record("検索: 現在ページの印",
+           found is not None and
+           all((row["current"] == "page") == (row["title"] == "Guide") for row in rows),
+           rows)
+
+    # --- a fast typist never sees an older query ----------------------
+    reset_log()
+    browser.evaluate(
+        session,
+        SEARCH_TYPE % 'fire("相"); fire("相対リンク"); return true;',
+    )
+    fast = wait_search(session, browser)
+    counts = {target: request_count("/project/" + target) for target in DOCUMENTS_TARGETS}
+    record("検索: 連続入力でも取得は1回",
+           all(count <= 1 for count in counts.values()), counts)
+    record("検索: 連続入力で最終語の結果",
+           fast is not None and fast["state"] == "results" and
+           any("相対リンク" in (snippet or "") for snippet in snippets(fast)), fast)
+
+    # --- no match, then a result opens its document -------------------
+    type_search(session, browser, "zzz-no-such-document-zzz")
+    none = wait_search(session, browser)
+    record("検索: 一致なしの案内",
+           none is not None and none["state"] == "none" and
+           none["statusText"] == spec["none"] and none["listHidden"] is True, none)
+
+    # --- a result opens a different document than the open one ---------
+    # "戻る・進む" only names docs/next.md, so the result cannot point back at
+    # the guide being read: following it must load that other file.
+    type_search(session, browser, "戻る・進む")
+    found = wait_search(session, browser)
+    here = page_url("/project/", "docs/guide.md")
+    rows = found["results"] if found else []
+    target = next((row for row in rows if row["resolved"] and row["resolved"] != here), None)
+    record("検索: 開いている文書とは別の結果", target is not None, rows)
+    if target is None:
+        record("検索: 結果から文書へ移動", False, "no result outside the open document")
+    else:
+        try:
+            clicked = click_search_result(session, browser, target["resolved"])
+        except CDPError:
+            # The click starts a navigation and may end the JS context the
+            # reply needed; the resulting page is what the check reads.
+            clicked = True
+        polled = (poll(session, browser,
+                       lambda value: value.get("href") == target["resolved"] and
+                       value.get("state") == "ready", timeout=15.0)
+                  if clicked is not False else {})
+        opened = snapshot(session, browser)
+        record("検索: 結果から文書へ移動",
+               polled.get("href") == target["resolved"], (polled, target["resolved"]))
+        link = target["href"] or ""
+        path = unquote(link[len("./?page="):]) if link.startswith("./?page=") else ""
+        record("検索: 移動先は結果の原文",
+               bool(path) and opened["rawResolved"] == ORIGIN + "/project/" + path,
+               opened["rawResolved"])
+        record("検索: 開いていた文書とは別へ移動",
+               opened["href"] != here, opened["href"])
+
+
+def check_search_failures(session, browser):
+    """Phase 5A: a document that cannot be read is reported, not hidden."""
+    spec = LANGUAGE_EXPECTED["ja"]["search"]
+    navigate(session, browser, page_url("/searchfail/", "docs/guide.md"))
+    record("検索失敗: 一覧と検索欄を表示",
+           wait_documents(session, browser) is not None, search_state(session, browser))
+    type_search(session, browser, "相対リンク")
+    found = wait_search(session, browser)
+    record("検索失敗: 読めた文書は表示",
+           found is not None and any(row["title"] == "Guide" for row in found["results"]), found)
+    record("検索失敗: 件数を明示",
+           found is not None and found["failed"] == 1 and spec["failed"] in
+           (found["statusText"] or ""), found["statusText"] if found else None)
+    record("検索失敗: 一致なしと区別",
+           found is not None and found["state"] == "results" and
+           found["statusText"] != spec["none"], found["statusText"] if found else None)
+
+
+def check_search_limits(session, browser):
+    """Phase 5A: the index limit and the byte cap are reported as truncation."""
+    spec = LANGUAGE_EXPECTED["ja"]["search"]
+
+    # --- the 51st valid, unique entry must not disappear silently ------
+    navigate(session, browser, page_url("/searchmany/", "index.md"))
+    documents = wait_documents(session, browser)
+    record("検索上限: 一覧は先頭50件",
+           documents is not None and len(documents["items"]) == 50,
+           len(documents["items"]) if documents else None)
+    reset_log()
+    type_search(session, browser, "doc")
+    settled = wait_search(session, browser, timeout=60.0)
+    record("検索上限: 51件目を切り詰めとして表示",
+           settled is not None and "index" in (settled["truncated"] or ""),
+           settled["truncated"] if settled else None)
+    record("検索上限: 切り詰めの案内",
+           settled is not None and spec["truncated"] in (settled["statusText"] or "") and
+           "50" in (settled["statusText"] or ""),
+           settled["statusText"] if settled else None)
+    record("検索上限: 先頭50件だけが一致",
+           settled is not None and settled["state"] == "results" and
+           len(settled["results"]) == 50,
+           len(settled["results"]) if settled else None)
+    fetched = [line.split(" ", 1)[1] for line in md_requests()]
+    expected = ["/searchmany/docs/doc%d.md" % index for index in range(50)]
+    record("検索上限: 先頭50件を一度ずつ取得", fetched == expected, fetched[:3])
+    record("検索上限: 51件目は取得しない",
+           "/searchmany/docs/doc50.md" not in fetched, fetched[-3:])
+
+    # --- the 5 MiB cap stops the search immediately --------------------
+    # The open index.md is not in the list and is empty, so the six listed
+    # documents meet a budget of exactly five 1 MiB reads. The sixth has to
+    # stay unread, both for this query and for a later one.
+    navigate(session, browser, page_url("/searchcap/", "index.md"))
+    wait_documents(session, browser)
+    reset_log()
+    type_search(session, browser, "a")
+    capped = wait_search(session, browser, timeout=60.0)
+    record("検索上限: 5MiBで打ち切り",
+           capped is not None and "bytes" in (capped["truncated"] or ""),
+           capped["truncated"] if capped else None)
+    record("検索上限: 打ち切り後も5件を表示",
+           capped is not None and len(capped["results"]) == 5,
+           len(capped["results"]) if capped else None)
+    record("検索上限: バイト上限の案内",
+           capped is not None and spec["bytes_truncated"] in (capped["statusText"] or ""),
+           capped["statusText"] if capped else None)
+    fetched = [line.split(" ", 1)[1] for line in md_requests()]
+    expected = ["/searchcap/docs/big%d.md" % index for index in range(5)]
+    record("検索上限: 1MiBを5件だけ取得", fetched == expected, fetched)
+    record("検索上限: 6件目は取得しない",
+           "/searchcap/docs/big5.md" not in fetched, fetched)
+
+    type_search(session, browser, "aa")
+    again = wait_search(session, browser, timeout=30.0)
+    later = [line.split(" ", 1)[1] for line in md_requests()]
+    record("検索上限: 別の語でも6件目を取得しない", later == expected, later)
+    record("検索上限: 別の語でも5件",
+           again is not None and again["state"] == "results" and
+           len(again["results"]) == 5,
+           len(again["results"]) if again else None)
+
+
+def check_search_current_only(session, browser):
+    """Phase 5A: a list naming only the open document is answered from memory."""
+    navigate(session, browser, page_url("/searchone/", "index.md"))
+    documents = wait_documents(session, browser)
+    record("検索キャッシュ: 現在の文書だけの一覧",
+           documents is not None and len(documents["items"]) == 1 and
+           documents["items"][0]["current"] == "page", documents)
+    reset_log()
+    type_search(session, browser, "AI1stMD")
+    found = wait_search(session, browser, timeout=15.0)
+    rows = found["results"] if found else []
+    record("検索キャッシュ: 読み込みが終わる",
+           found is not None and found["state"] in ("results", "none"), found)
+    record("検索キャッシュ: 現在の文書で一致",
+           found is not None and found["state"] == "results" and
+           [row["title"] for row in rows] == ["Home"] and
+           rows[0]["current"] == "page", rows)
+    record("検索キャッシュ: 再取得しない", md_requests() == [], md_requests())
+
+
+def check_search_cancel(session, browser):
+    """Phase 5A: a changed or cleared query never shows an older answer."""
+    empty = LANGUAGE_EXPECTED["ja"]["search"]["empty"]
+    navigate(session, browser, page_url("/slowdocs/", "docs/guide.md"))
+    wait_documents(session, browser)
+    record("検索中止: 検索欄を表示", search_state(session, browser) is not None,
+           search_state(session, browser))
+
+    # --- a real change while the first read is still delayed -----------
+    # Every Markdown answer below /slowdocs/ is held for 2.5 s, so the second
+    # query arrives while the first document is on its way. The shared read
+    # must not restart, and the painted rows must be for the newest query.
+    reset_log()
+    type_search(session, browser, "相対リンク")
+    started = wait_request("/slowdocs/index.md", 1, timeout=15.0)
+    record("検索中止: 取得を開始", started >= 1, started)
+    type_search(session, browser, "戻る・進む")
+    settled = wait_search(session, browser, timeout=30.0)
+    rows = settled["results"] if settled else []
+    record("検索中止: 遅い読み込み中の入力変更は最終語",
+           settled is not None and settled["state"] == "results" and
+           [row["title"] for row in rows] == ["Next"], settled)
+    record("検索中止: 前の語の結果を残さない",
+           all(row["title"] != "Guide" for row in rows), rows)
+    record("検索中止: 入力変更で取得をやり直さない",
+           request_count("/slowdocs/index.md") == 1, md_requests())
+
+    # --- clearing the input aborts the request and its answer ----------
+    navigate(session, browser, page_url("/slowdocs/", "docs/guide.md"))
+    wait_documents(session, browser)
+    reset_log()
+    type_search(session, browser, "相対リンク")
+    started = wait_request("/slowdocs/index.md", 1, timeout=15.0)
+    record("検索中止: 取り消す取得を開始", started >= 1, started)
+    clear_search(session, browser)
+    cleared = search_state(session, browser)
+    record("検索中止: 入力を空にして案内へ戻す",
+           cleared is not None and cleared["state"] == "idle" and
+           cleared["statusText"] == empty and cleared["results"] == [], cleared)
+    # The answer already on its way is dropped rather than cached: the next
+    # query has to read the document again. Waiting for that read is the
+    # signal that the aborted answer is settled, so no fixed sleep is needed.
+    type_search(session, browser, "相対リンク")
+    again = wait_request("/slowdocs/index.md", 2, timeout=20.0)
+    record("検索中止: 中止した文書は取り直す", again >= 2, again)
+    retried = wait_search(session, browser, timeout=30.0)
+    record("検索中止: 取り直した結果だけを表示",
+           retried is not None and retried["state"] == "results" and
+           any(row["title"] == "Guide" for row in retried["results"]), retried)
+    clear_search(session, browser)
+
+
+def check_search_markup(session, browser):
+    """Phase 5A: document text is inserted as text, never as markup."""
+    navigate(session, browser, page_url("/searchhtml/", "index.md"))
+    wait_documents(session, browser)
+    type_search(session, browser, "script")
+    found = wait_search(session, browser)
+    raw = [snippet or "" for snippet in snippets(found)]
+    record("検索: 本文のHTMLを文字として表示",
+           any("<script>alert(1)</script>" in snippet for snippet in raw), raw)
+    injected = browser.evaluate(
+        session,
+        "document.querySelectorAll('#search-results script, #search-results b').length",
+    )
+    record("検索: 本文のHTMLを要素にしない", injected == 0, injected)
+
+
+def check_search_reload(session, browser):
+    """Phase 5A: the cache belongs to one page load, so a reload reads again."""
+    path = os.path.join(ROOT, "project", "docs", "next.md")
+    original = read(path)
+    navigate(session, browser, page_url("/project/", "docs/guide.md"))
+    wait_documents(session, browser)
+    type_search(session, browser, "戻る・進む")
+    before = wait_search(session, browser)
+    record("検索キャッシュ: 一覧の本文を検索",
+           before is not None and any(row["title"] == "Next" for row in before["results"]),
+           before)
+    with open(path, "a", encoding="utf-8") as handle:
+        handle.write("\n\n検索更新マーカー\n")
+    try:
+        type_search(session, browser, "検索更新マーカー")
+        stale = wait_search(session, browser)
+        record("検索キャッシュ: 同じ表示では古い写し",
+               stale is not None and stale["state"] == "none", stale)
+        navigate(session, browser, page_url("/project/", "docs/guide.md"))
+        wait_documents(session, browser)
+        type_search(session, browser, "検索更新マーカー")
+        fresh = wait_search(session, browser)
+        record("検索キャッシュ: 再読込後は新しい本文",
+               fresh is not None and fresh["state"] == "results" and
+               any("検索更新マーカー" in (snippet or "") for snippet in snippets(fresh)),
+               fresh)
+    finally:
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(original)
+
+
 def main():
     global PORT, ORIGIN
     parser = argparse.ArgumentParser()
@@ -1494,6 +1918,66 @@ def main():
     broken = Path(ROOT) / "missing-wasm"
     shutil.copytree(site, broken)
     (broken / "viewer/ai1stmd_bg.wasm").unlink()
+
+    # Phase 5A fixtures: a document that 404s, an index one entry too long, a
+    # deployment larger than the search budget, a document slow enough to be
+    # cancelled, and a document that looks like markup.
+    searchfail = Path(ROOT) / "searchfail"
+    shutil.copytree(site, searchfail)
+    (searchfail / "llms.txt").write_text(
+        "# AI1stMD\n\n## Documents\n\n"
+        "- [Home](./index.md)\n"
+        "- [Missing](docs/missing.md)\n"
+        "- [Guide](docs/guide.md)\n",
+        encoding="utf-8")
+
+    searchmany = Path(ROOT) / "searchmany"
+    shutil.copytree(site, searchmany)
+    # All 51 entries exist as files, so "the 51st is never read" is a fact
+    # about the search and not about a 404.
+    for index in range(51):
+        (searchmany / "docs" / ("doc%d.md" % index)).write_text(
+            "# Doc %d\n\nDoc %d の本文です。\n" % (index, index), encoding="utf-8")
+    (searchmany / "llms.txt").write_text(
+        "# AI1stMD\n\n## Documents\n\n" +
+        "".join("- [Doc %d](docs/doc%d.md)\n" % (index, index) for index in range(51)),
+        encoding="utf-8")
+
+    searchcap = Path(ROOT) / "searchcap"
+    shutil.copytree(site, searchcap)
+    # The open document is not listed, and an empty one costs no budget: the
+    # six listed files meet a limit that holds exactly five 1 MiB reads.
+    (searchcap / "index.md").write_text("", encoding="utf-8")
+    (searchcap / "docs").mkdir(exist_ok=True)
+    for index in range(6):
+        (searchcap / "docs" / ("big%d.md" % index)).write_text(
+            "a" * (1024 * 1024), encoding="utf-8")
+    (searchcap / "llms.txt").write_text(
+        "# AI1stMD\n\n## Documents\n\n" +
+        "".join("- [Big %d](docs/big%d.md)\n" % (index, index) for index in range(6)),
+        encoding="utf-8")
+
+    # The server sleeps on every Markdown file below this prefix.
+    shutil.copytree(site, Path(ROOT) / "slowdocs")
+
+    # A list naming only the open document: the search has everything in
+    # memory and must finish without reading the file again.
+    searchone = Path(ROOT) / "searchone"
+    shutil.copytree(site, searchone)
+    (searchone / "llms.txt").write_text(
+        "# AI1stMD\n\n## Documents\n\n- [Home](./index.md): 現在の文書\n",
+        encoding="utf-8")
+
+    searchhtml = Path(ROOT) / "searchhtml"
+    shutil.copytree(site, searchhtml)
+    (searchhtml / "docs" / "html.md").write_text(
+        "# 危険な見出し\n\n<b>太字</b> と <script>alert(1)</script> を含む文書です。\n",
+        encoding="utf-8")
+    (searchhtml / "llms.txt").write_text(
+        "# AI1stMD\n\n## Documents\n\n"
+        "- [Home](./index.md)\n"
+        "- [危険な見出し](docs/html.md)\n",
+        encoding="utf-8")
 
     def run_checks(browser):
         """Every check, so main() can guard Chrome and the server around it.
@@ -1592,6 +2076,13 @@ def main():
         browser.call("Emulation.clearDeviceMetricsOverride", {}, session)
         check_index_cases(session, browser)
         check_index_delay(session, browser)
+        check_search(session, browser)
+        check_search_failures(session, browser)
+        check_search_markup(session, browser)
+        check_search_limits(session, browser)
+        check_search_current_only(session, browser)
+        check_search_cancel(session, browser)
+        check_search_reload(session, browser)
 
         # --- content-only and CSS-only updates --------------------------
         project = os.path.join(ROOT, "project")

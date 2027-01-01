@@ -5,24 +5,27 @@
 //! No HTML string is ever inserted into the page.
 
 mod i18n;
+mod search;
 
 use ai1stmd_core::{
-    decode_markdown, document_index, is_anchor_id, page_from_search, parse_markdown, resolve_links,
-    table_of_contents, Alignment, DocumentEntry, DocumentPath, Node, MAX_INDEX_BYTES,
-    MAX_WIRE_BYTES,
+    decode_markdown, document_index_report, is_anchor_id, page_from_search, parse_markdown,
+    resolve_links, table_of_contents, Alignment, DocumentEntry, DocumentIndex, DocumentPath, Node,
+    MAX_INDEX_BYTES, MAX_WIRE_BYTES,
 };
 use i18n::{language_from_attr, strings, Strings};
-use std::cell::RefCell;
+use search::Search;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::JsFuture;
 use web_sys::{
-    AbortController, Document, Element, Headers, ReadableStreamDefaultReader, Request,
-    RequestCache, RequestInit, RequestRedirect, Response, Window,
+    AbortController, Document, Element, Headers, HtmlSelectElement, ReadableStreamDefaultReader,
+    Request, RequestCache, RequestInit, RequestRedirect, Response, Window,
 };
 
 const FETCH_TIMEOUT_MS: i32 = 30_000;
+const THEME_STORAGE_KEY: &str = "ai1stmd.theme";
 
 /// Entry point called from `bootstrap.js`.
 #[wasm_bindgen]
@@ -43,6 +46,7 @@ pub async fn run() -> Result<(), JsValue> {
         .document_element()
         .and_then(|root| root.get_attribute("lang"));
     let text = strings(language_from_attr(lang_attr.as_deref()));
+    init_theme(&window, &document, text);
 
     set_viewer_state(&document, "running");
     article.set_text_content(Some(text.loading));
@@ -66,15 +70,19 @@ pub async fn run() -> Result<(), JsValue> {
     alternate.set_attribute("rel", "alternate")?;
 
     // The index is fetched beside the document and drawn when it arrives, so a
-    // missing or slow `llms.txt` never delays the article.
+    // missing or slow `llms.txt` never delays the article. Phase 5A search uses
+    // the same entries and only reads documents the reader types for.
     let base = base_path(&window);
-    start_document_nav(&window, &document, &base, &page, text);
+    let search = Search::new(&window, &document, text, &base, &page);
+    start_document_nav(&window, &document, &base, &page, text, &search);
 
     let document_url = format!("{base}{page_url}");
     let bytes = match fetch_document(&window, &document_url, text).await {
         Ok(bytes) => bytes,
         Err(message) => {
             show_error(&document, &article, &error_box, &message);
+            // The article cannot be searched, but the list can still be used.
+            search.current_document_failed();
             return Ok(());
         }
     };
@@ -83,6 +91,7 @@ pub async fn run() -> Result<(), JsValue> {
         Ok(markdown) => markdown,
         Err(error) => {
             show_error(&document, &article, &error_box, &text.decode_error(&error));
+            search.current_document_failed();
             return Ok(());
         }
     };
@@ -91,6 +100,7 @@ pub async fn run() -> Result<(), JsValue> {
         Ok(nodes) => nodes,
         Err(error) => {
             show_error(&document, &article, &error_box, &text.parse_error(&error));
+            search.current_document_failed();
             return Ok(());
         }
     };
@@ -98,7 +108,12 @@ pub async fn run() -> Result<(), JsValue> {
 
     article.set_text_content(Some(""));
     render_nodes(&document, &article, &nodes, text);
+    install_copy_buttons(&window, &document, &article, text);
     source.set_text_content(Some(&markdown));
+    // The open document is already in memory, so a search reuses these bytes
+    // instead of requesting the same file again. The search waits for this
+    // hand-off: a slow article must never be fetched a second time.
+    search.set_current_document(markdown, bytes.len());
     if let Some(title) = first_heading(&nodes) {
         document.set_title(&title);
     }
@@ -132,22 +147,119 @@ pub async fn run() -> Result<(), JsValue> {
 /// Largest response accepted for `llms.txt`: the index limit plus a BOM.
 const INDEX_WIRE_BYTES: usize = MAX_INDEX_BYTES + 3;
 
+/// The document bodies are Markdown, but a static host may label them as text.
+const DOCUMENT_ACCEPT: &str = "text/markdown, text/plain;q=0.9";
+
 // The index is always the smaller response; both share the same fetch path.
 const _: () = assert!(INDEX_WIRE_BYTES < MAX_WIRE_BYTES);
+
+/// The abort handle of one request, so a cancelled search can stop it.
+///
+/// The timeout and the reader share the same controller: aborting it ends both
+/// the response and the body stream, which is what lets a cancelled search stop
+/// downloading instead of finishing the request in the background.
+#[derive(Clone)]
+pub(crate) struct FetchControl {
+    controller: AbortController,
+    /// Set when the viewer aborted the request, so a cancel is not a timeout.
+    caller: Rc<Cell<bool>>,
+}
+
+impl FetchControl {
+    pub(crate) fn new(text: &'static Strings) -> Result<Self, FetchFailure> {
+        let controller =
+            AbortController::new().map_err(|_| FetchFailure::refused(text.init_failed))?;
+        Ok(Self {
+            controller,
+            caller: Rc::new(Cell::new(false)),
+        })
+    }
+
+    /// Aborts a request the reader cancelled. Bytes already received stay
+    /// charged to the search budget.
+    pub(crate) fn cancel(&self) {
+        self.caller.set(true);
+        self.controller.abort();
+    }
+
+    fn cancelled(&self) -> bool {
+        self.caller.get()
+    }
+
+    fn aborted(&self) -> bool {
+        self.controller.signal().aborted()
+    }
+}
+
+/// A request that did not produce a complete body.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct FetchFailure {
+    /// Localized message for the reader; empty when the reader cancelled.
+    pub(crate) message: String,
+    /// Bytes received, including a chunk that crossed the size limit. They
+    /// count against search limits even though the body was rejected.
+    pub(crate) received: usize,
+    /// The reader cancelled the request; it is not a failure of the document.
+    pub(crate) cancelled: bool,
+    /// The size limit stopped the body.
+    pub(crate) exceeded: bool,
+}
+
+impl FetchFailure {
+    fn refused(message: &'static str) -> Self {
+        Self {
+            message: message.to_string(),
+            received: 0,
+            cancelled: false,
+            exceeded: false,
+        }
+    }
+}
+
+/// Reports a failure, keeping a reader cancel apart from the timeout.
+fn fetch_failure(
+    control: &FetchControl,
+    text: &'static Strings,
+    fallback: String,
+    received: usize,
+) -> FetchFailure {
+    if control.cancelled() {
+        return FetchFailure {
+            message: String::new(),
+            received,
+            cancelled: true,
+            exceeded: false,
+        };
+    }
+    let message = if control.aborted() {
+        text.fetch_timeout.to_string()
+    } else {
+        fallback
+    };
+    FetchFailure {
+        message,
+        received,
+        cancelled: false,
+        exceeded: false,
+    }
+}
 
 async fn fetch_document(
     window: &Window,
     document_url: &str,
     text: &'static Strings,
 ) -> Result<Vec<u8>, String> {
+    let control = FetchControl::new(text).map_err(|failure| failure.message)?;
     fetch_bytes(
         window,
         document_url,
-        "text/markdown, text/plain;q=0.9",
+        DOCUMENT_ACCEPT,
         MAX_WIRE_BYTES,
         text,
+        control,
     )
     .await
+    .map_err(|failure| failure.message)
 }
 
 async fn fetch_index(
@@ -155,48 +267,60 @@ async fn fetch_index(
     index_url: &str,
     text: &'static Strings,
 ) -> Result<Vec<u8>, String> {
-    fetch_bytes(window, index_url, "text/plain", INDEX_WIRE_BYTES, text).await
+    let control = FetchControl::new(text).map_err(|failure| failure.message)?;
+    fetch_bytes(
+        window,
+        index_url,
+        "text/plain",
+        INDEX_WIRE_BYTES,
+        text,
+        control,
+    )
+    .await
+    .map_err(|failure| failure.message)
 }
 
 /// Fetches `url` with the shared timeout, redirect and size policy.
 ///
 /// `wire_limit` is the largest response body accepted, including a BOM. The
 /// document limit is larger than the index limit, so both use this one path.
-async fn fetch_bytes(
+/// The failure carries the bytes that arrived, because a cancelled or failed
+/// request has still used part of the memory a search may spend; a rejected
+/// response is aborted before its body is read.
+pub(crate) async fn fetch_bytes(
     window: &Window,
-    document_url: &str,
+    url: &str,
     accept: &str,
     wire_limit: usize,
     text: &'static Strings,
-) -> Result<Vec<u8>, String> {
-    let controller = AbortController::new().map_err(|_| text.init_failed.to_string())?;
-
+    control: FetchControl,
+) -> Result<Vec<u8>, FetchFailure> {
     let init = RequestInit::new();
     init.set_method("GET");
     init.set_cache(RequestCache::NoCache);
     init.set_redirect(RequestRedirect::Error);
-    let signal = controller.signal();
+    let signal = control.controller.signal();
     init.set_signal(Some(&signal));
 
-    let headers = Headers::new().map_err(|_| text.init_failed.to_string())?;
+    let headers = Headers::new().map_err(|_| FetchFailure::refused(text.init_failed))?;
     headers
         .set("Accept", accept)
-        .map_err(|_| text.init_failed.to_string())?;
+        .map_err(|_| FetchFailure::refused(text.init_failed))?;
     init.set_headers(&headers);
 
-    let request = Request::new_with_str_and_init(document_url, &init)
-        .map_err(|_| text.request_create_failed.to_string())?;
+    let request = Request::new_with_str_and_init(url, &init)
+        .map_err(|_| FetchFailure::refused(text.request_create_failed))?;
 
-    let timeout_controller = controller.clone();
+    let timeout_controller = control.controller.clone();
     let timeout = Closure::<dyn FnMut()>::new(move || timeout_controller.abort());
     let handle = window
         .set_timeout_with_callback_and_timeout_and_arguments_0(
             timeout.as_ref().unchecked_ref(),
             FETCH_TIMEOUT_MS,
         )
-        .map_err(|_| text.init_failed.to_string())?;
+        .map_err(|_| FetchFailure::refused(text.init_failed))?;
 
-    let result = load_response(window, &request, &controller, wire_limit, text).await;
+    let result = load_response(window, &request, &control, wire_limit, text).await;
     window.clear_timeout_with_handle(handle);
     drop(timeout);
     result
@@ -205,56 +329,68 @@ async fn fetch_bytes(
 async fn load_response(
     window: &Window,
     request: &Request,
-    controller: &AbortController,
+    control: &FetchControl,
     wire_limit: usize,
     text: &'static Strings,
-) -> Result<Vec<u8>, String> {
+) -> Result<Vec<u8>, FetchFailure> {
     let response = JsFuture::from(window.fetch_with_request(request))
         .await
-        .map_err(|_| {
-            if controller.signal().aborted() {
-                text.fetch_timeout.to_string()
-            } else {
-                text.fetch_failed.to_string()
-            }
-        })?;
+        .map_err(|_| fetch_failure(control, text, text.fetch_failed.to_string(), 0))?;
     let response: Response = response
         .dyn_into()
-        .map_err(|_| text.unexpected_response.to_string())?;
+        .map_err(|_| fetch_failure(control, text, text.unexpected_response.to_string(), 0))?;
 
     if !response.ok() {
-        return Err(text.http_status(response.status()));
+        return Err(reject(
+            control,
+            fetch_failure(control, text, text.http_status(response.status()), 0),
+        ));
     }
 
     if declared_length_exceeds(&response.headers(), wire_limit) {
-        return Err(size_error(text));
+        return Err(reject(
+            control,
+            FetchFailure {
+                message: size_error(text),
+                received: 0,
+                cancelled: false,
+                exceeded: true,
+            },
+        ));
     }
 
     let body = response
         .body()
-        .ok_or_else(|| text.body_missing.to_string())?;
+        .ok_or_else(|| fetch_failure(control, text, text.body_missing.to_string(), 0))?;
     let reader: ReadableStreamDefaultReader = body
         .get_reader()
         .dyn_into()
-        .map_err(|_| text.read_failed.to_string())?;
+        .map_err(|_| fetch_failure(control, text, text.read_failed.to_string(), 0))?;
 
     let mut bytes: Vec<u8> = Vec::new();
     loop {
         let chunk = JsFuture::from(reader.read())
             .await
-            .map_err(|_| text.read_failed.to_string())?;
+            .map_err(|_| fetch_failure(control, text, text.read_failed.to_string(), bytes.len()))?;
         if read_result_done(&chunk) {
             break;
         }
         let value = js_sys::Reflect::get(&chunk, &JsValue::from_str("value"))
-            .map_err(|_| text.read_failed.to_string())?;
+            .map_err(|_| fetch_failure(control, text, text.read_failed.to_string(), bytes.len()))?;
         let chunk_bytes = value
             .dyn_into::<js_sys::Uint8Array>()
-            .map_err(|_| text.read_failed.to_string())?;
+            .map_err(|_| fetch_failure(control, text, text.read_failed.to_string(), bytes.len()))?;
         let len = chunk_bytes.length() as usize;
         if chunk_exceeds_limit(bytes.len(), len, wire_limit) {
             let _ = reader.cancel();
-            return Err(size_error(text));
+            return Err(FetchFailure {
+                message: size_error(text),
+                // The whole chunk was delivered, so all of it counts: a retry
+                // must reach the cap instead of slipping past it.
+                received: wire_received(bytes.len(), len),
+                cancelled: false,
+                exceeded: true,
+            });
         }
         let start = bytes.len();
         bytes.resize(start + len, 0);
@@ -285,6 +421,20 @@ fn chunk_exceeds_limit(received: usize, incoming: usize, wire_limit: usize) -> b
     incoming > wire_limit - received
 }
 
+/// Stops a rejected response before its body is read.
+///
+/// The body is never used, so leaving the stream live would keep downloading
+/// bytes the viewer has already refused.
+fn reject(control: &FetchControl, failure: FetchFailure) -> FetchFailure {
+    control.controller.abort();
+    failure
+}
+
+/// Adds an arriving chunk to the bytes received, without overflowing.
+fn wire_received(received: usize, incoming: usize) -> usize {
+    received.saturating_add(incoming)
+}
+
 fn read_result_done(chunk: &JsValue) -> bool {
     js_sys::Reflect::get(chunk, &JsValue::from_str("done"))
         .ok()
@@ -307,22 +457,24 @@ fn start_document_nav(
     base: &str,
     current: &DocumentPath,
     text: &'static Strings,
+    search: &Search,
 ) {
     let window = window.clone();
     let document = document.clone();
     let current = current.clone();
+    let search = search.clone();
     let index_url = format!("{base}llms.txt");
     wasm_bindgen_futures::spawn_local(async move {
         let Ok(bytes) = fetch_index(&window, &index_url, text).await else {
             return;
         };
-        let Ok(entries) = document_index(&bytes) else {
+        let Ok(index) = document_index_report(&bytes) else {
             return;
         };
-        if entries.is_empty() {
+        if index.entries.is_empty() {
             return;
         }
-        let _ = render_documents(&window, &document, &entries, &current, text);
+        let _ = render_documents(&window, &document, &index, &current, text, &search);
     });
 }
 
@@ -334,10 +486,12 @@ fn start_document_nav(
 fn render_documents(
     window: &Window,
     document: &Document,
-    entries: &[DocumentEntry],
+    index: &DocumentIndex,
     current: &DocumentPath,
     text: &'static Strings,
+    search: &Search,
 ) -> Result<(), JsValue> {
+    let entries: &[DocumentEntry] = &index.entries;
     let nav = element(document, "documents")?;
     nav.set_attribute("aria-label", text.documents_title)?;
 
@@ -364,6 +518,10 @@ fn render_documents(
     append(&details, &list);
 
     nav.set_text_content(Some(""));
+    // Phase 5A: the search sits above the list it filters, and is filled from
+    // the same validated entries, so a result can only point at a listed page.
+    // A search that cannot be built leaves the list itself usable.
+    let _ = search.attach(&nav, index);
     append(&nav, &details);
     nav.remove_attribute("hidden")?;
     Ok(())
@@ -961,6 +1119,274 @@ impl View {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ThemeMode {
+    Auto,
+    Light,
+    Dark,
+}
+
+impl ThemeMode {
+    fn from_stored(value: Option<&str>) -> Self {
+        match value {
+            Some("light") => Self::Light,
+            Some("dark") => Self::Dark,
+            _ => Self::Auto,
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Light => "light",
+            Self::Dark => "dark",
+        }
+    }
+}
+
+/// Reads the saved theme without letting a denied storage read stop the page.
+fn read_stored_theme(window: &Window) -> Option<String> {
+    let storage = window.local_storage().ok().flatten()?;
+    storage.get_item(THEME_STORAGE_KEY).ok().flatten()
+}
+
+fn write_stored_theme(window: &Window, mode: ThemeMode) {
+    if let Ok(Some(storage)) = window.local_storage() {
+        let _ = storage.set_item(THEME_STORAGE_KEY, mode.as_str());
+    }
+}
+
+fn apply_theme(document: &Document, mode: ThemeMode) {
+    if let Some(root) = document.document_element() {
+        let _ = root.set_attribute("data-theme", mode.as_str());
+    }
+}
+
+/// Mounts the native theme selector in the header and applies the saved mode.
+///
+/// The header is part of the static shell, so this is created with DOM calls
+/// and never by rewriting the shell. A missing header, storage denial or DOM
+/// failure leaves the article usable with the `auto` theme.
+fn init_theme(window: &Window, document: &Document, text: &'static Strings) {
+    let stored = read_stored_theme(window);
+    let mode = ThemeMode::from_stored(stored.as_deref());
+    apply_theme(document, mode);
+
+    let Ok(Some(bar)) = document.query_selector(".bar") else {
+        return;
+    };
+    if document.get_element_by_id("theme").is_some() {
+        return;
+    }
+
+    let select_element = create(document, "select");
+    let Ok(select) = select_element.clone().dyn_into::<HtmlSelectElement>() else {
+        return;
+    };
+    let _ = select.set_attribute("id", "theme");
+    for (value, label) in [
+        ("auto", text.theme_auto),
+        ("light", text.theme_light),
+        ("dark", text.theme_dark),
+    ] {
+        let option = create(document, "option");
+        let _ = option.set_attribute("value", value);
+        option.set_text_content(Some(label));
+        if value == mode.as_str() {
+            let _ = option.set_attribute("selected", "");
+        }
+        append(&select_element, &option);
+    }
+
+    let label = create(document, "label");
+    let _ = label.set_attribute("for", "theme");
+    label.set_text_content(Some(text.theme_label));
+
+    let control = create(document, "span");
+    let _ = control.set_attribute("class", "theme-control");
+    append(&control, &label);
+    append(&control, &select_element);
+    append(&bar, &control);
+    select.set_value(mode.as_str());
+
+    let document_for_change = document.clone();
+    let window_for_change = window.clone();
+    let select_for_change = select.clone();
+    let handler = Closure::<dyn FnMut()>::new(move || {
+        let value = select_for_change.value();
+        let mode = ThemeMode::from_stored(Some(&value));
+        if value != mode.as_str() {
+            select_for_change.set_value(mode.as_str());
+        }
+        apply_theme(&document_for_change, mode);
+        write_stored_theme(&window_for_change, mode);
+    });
+    let _ = select.add_event_listener_with_callback("change", handler.as_ref().unchecked_ref());
+    handler.forget();
+}
+
+/// Orders copy attempts so a late promise cannot update a newer one's UI.
+#[derive(Default)]
+struct CopySequence(Cell<u64>);
+
+impl CopySequence {
+    fn start(&self) -> u64 {
+        let ticket = self.0.get().wrapping_add(1);
+        self.0.set(ticket);
+        ticket
+    }
+
+    fn is_current(&self, ticket: u64) -> bool {
+        self.0.get() == ticket
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CopyOutcome {
+    Copied,
+    Manual,
+}
+
+fn copy_message(text: &'static Strings, outcome: CopyOutcome) -> &'static str {
+    match outcome {
+        CopyOutcome::Copied => text.copy_done,
+        CopyOutcome::Manual => text.copy_manual,
+    }
+}
+
+/// Calls `navigator.clipboard.writeText` and returns its promise.
+///
+/// The method is looked up through `Reflect` so a missing clipboard, a
+/// synchronous throw, or a non-promise result becomes a manual-copy fallback
+/// instead of an exception or a false success.
+fn clipboard_write(window: &Window, data: &str) -> Option<js_sys::Promise> {
+    let navigator = window.navigator();
+    let clipboard =
+        js_sys::Reflect::get(navigator.as_ref(), &JsValue::from_str("clipboard")).ok()?;
+    if !clipboard.is_object() {
+        return None;
+    }
+    let write_text = js_sys::Reflect::get(&clipboard, &JsValue::from_str("writeText")).ok()?;
+    let write_text = write_text.dyn_into::<js_sys::Function>().ok()?;
+    let result = write_text
+        .call1(&clipboard, &JsValue::from_str(data))
+        .ok()?;
+    result.dyn_into::<js_sys::Promise>().ok()
+}
+
+/// Selects the code text with a DOM Range for a reader's manual copy.
+fn select_code_text(document: &Document, pre: &Element) {
+    let Ok(Some(code)) = pre.query_selector("code") else {
+        return;
+    };
+    let Ok(range) = document.create_range() else {
+        return;
+    };
+    if range.select_node_contents(&code).is_err() {
+        return;
+    }
+    let Ok(Some(selection)) = document.get_selection() else {
+        return;
+    };
+    let _ = selection.remove_all_ranges();
+    let _ = selection.add_range(&range);
+}
+
+fn finish_copy(
+    document: &Document,
+    article: &Element,
+    pre: &Element,
+    status: &Element,
+    text: &'static Strings,
+    outcome: CopyOutcome,
+) {
+    if outcome == CopyOutcome::Manual && !article.has_attribute("hidden") {
+        select_code_text(document, pre);
+    }
+    status.set_text_content(Some(copy_message(text, outcome)));
+}
+
+fn copy_from_button(
+    document: &Document,
+    window: &Window,
+    article: &Element,
+    button: &Element,
+    text: &'static Strings,
+    copies: &Rc<CopySequence>,
+) {
+    let Some(container) = button.parent_element() else {
+        return;
+    };
+    let Ok(Some(pre)) = container.query_selector("pre") else {
+        return;
+    };
+    let Ok(Some(status)) = container.query_selector(".copy-status") else {
+        return;
+    };
+    let Ok(Some(code)) = pre.query_selector("code") else {
+        return;
+    };
+    let content = code.text_content().unwrap_or_default();
+    status.set_text_content(Some(""));
+    // Claimed before the synchronous call, so a newer click also invalidates
+    // this one when that call fails before returning a promise.
+    let ticket = copies.start();
+
+    let Some(promise) = clipboard_write(window, &content) else {
+        finish_copy(document, article, &pre, &status, text, CopyOutcome::Manual);
+        return;
+    };
+    let document = document.clone();
+    let article = article.clone();
+    let pre = pre.clone();
+    let status = status.clone();
+    let copies = copies.clone();
+    wasm_bindgen_futures::spawn_local(async move {
+        let outcome = if JsFuture::from(promise).await.is_ok() {
+            CopyOutcome::Copied
+        } else {
+            CopyOutcome::Manual
+        };
+        if copies.is_current(ticket) {
+            finish_copy(&document, &article, &pre, &status, text, outcome);
+        }
+    });
+}
+
+/// Installs one delegated click handler for every rendered code block.
+fn install_copy_buttons(
+    window: &Window,
+    document: &Document,
+    article: &Element,
+    text: &'static Strings,
+) {
+    let window = window.clone();
+    let document = document.clone();
+    let article_for_copy = article.clone();
+    let copies = Rc::new(CopySequence::default());
+    let handler = Closure::<dyn FnMut(web_sys::Event)>::new(move |event: web_sys::Event| {
+        let Some(target) = event
+            .target()
+            .and_then(|target| target.dyn_into::<Element>().ok())
+        else {
+            return;
+        };
+        let Ok(Some(button)) = target.closest(".copy-code") else {
+            return;
+        };
+        copy_from_button(
+            &document,
+            &window,
+            &article_for_copy,
+            &button,
+            text,
+            &copies,
+        );
+    });
+    let _ = article.add_event_listener_with_callback("click", handler.as_ref().unchecked_ref());
+    handler.forget();
+}
+
 fn render_nodes(document: &Document, parent: &Element, nodes: &[Node], text: &'static Strings) {
     for node in nodes {
         render_node(document, parent, node, text);
@@ -1013,15 +1439,31 @@ fn render_node(document: &Document, parent: &Element, node: &Node, text: &'stati
             }
             append(parent, &element);
         }
-        Node::CodeBlock { lang, text } => {
+        Node::CodeBlock { lang, text: source } => {
+            let block = create(document, "div");
+            let _ = block.set_attribute("class", "code-block");
             let pre = create(document, "pre");
             let code = create(document, "code");
             if let Some(lang) = lang {
                 let _ = code.set_attribute("class", &format!("language-{lang}"));
             }
-            code.set_text_content(Some(text));
+            code.set_text_content(Some(source));
             append(&pre, &code);
-            append(parent, &pre);
+            append(&block, &pre);
+
+            let button = create(document, "button");
+            let _ = button.set_attribute("type", "button");
+            let _ = button.set_attribute("class", "copy-code");
+            let _ = button.set_attribute("aria-label", text.copy_code);
+            button.set_text_content(Some(text.copy_code));
+            append(&block, &button);
+
+            let status = create(document, "span");
+            let _ = status.set_attribute("class", "copy-status");
+            let _ = status.set_attribute("role", "status");
+            let _ = status.set_attribute("aria-live", "polite");
+            append(&block, &status);
+            append(parent, &block);
         }
         Node::Table {
             alignments,
@@ -1145,7 +1587,7 @@ fn apply_alignment(element: &Element, alignment: &Alignment) {
     let _ = element.set_attribute("class", class);
 }
 
-fn create(document: &Document, tag: &str) -> Element {
+pub(crate) fn create(document: &Document, tag: &str) -> Element {
     document.create_element(tag).unwrap_or_else(|_| {
         document
             .create_element("span")
@@ -1153,7 +1595,7 @@ fn create(document: &Document, tag: &str) -> Element {
     })
 }
 
-fn append(parent: &Element, child: &Element) {
+pub(crate) fn append(parent: &Element, child: &Element) {
     let _ = parent.append_child(child);
 }
 
@@ -1231,6 +1673,15 @@ mod tests {
                 limit
             ));
         }
+    }
+
+    #[test]
+    fn an_overflowing_chunk_is_counted_in_full() {
+        assert_eq!(wire_received(10, 5), 15);
+        assert_eq!(wire_received(usize::MAX, 1), usize::MAX);
+        // The chunk that crosses a limit still counts, so the budget closes.
+        assert!(chunk_exceeds_limit(MAX_WIRE_BYTES - 4, 8, MAX_WIRE_BYTES));
+        assert!(wire_received(MAX_WIRE_BYTES - 4, 8) > MAX_WIRE_BYTES);
     }
 
     #[test]
@@ -1358,5 +1809,51 @@ mod tests {
             }
             other => panic!("expected paragraph, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn theme_modes_accept_only_known_storage_values() {
+        assert_eq!(ThemeMode::from_stored(None), ThemeMode::Auto);
+        assert_eq!(ThemeMode::from_stored(Some("")), ThemeMode::Auto);
+        assert_eq!(ThemeMode::from_stored(Some("auto")), ThemeMode::Auto);
+        assert_eq!(ThemeMode::from_stored(Some("light")), ThemeMode::Light);
+        assert_eq!(ThemeMode::from_stored(Some("dark")), ThemeMode::Dark);
+        assert_eq!(ThemeMode::from_stored(Some("Dark")), ThemeMode::Auto);
+        assert_eq!(ThemeMode::from_stored(Some("system")), ThemeMode::Auto);
+        assert_eq!(ThemeMode::Auto.as_str(), "auto");
+        assert_eq!(ThemeMode::Light.as_str(), "light");
+        assert_eq!(ThemeMode::Dark.as_str(), "dark");
+    }
+
+    #[test]
+    fn stale_copy_responses_are_ignored() {
+        let copies = CopySequence::default();
+        let first = copies.start();
+        let second = copies.start();
+
+        // The first promise may settle after the second attempt, even when the
+        // second attempt failed before returning a promise.
+        assert!(!copies.is_current(first));
+        assert!(copies.is_current(second));
+    }
+
+    #[test]
+    fn copy_status_uses_the_viewer_language() {
+        assert_eq!(
+            copy_message(&i18n::JA, CopyOutcome::Copied),
+            i18n::JA.copy_done
+        );
+        assert_eq!(
+            copy_message(&i18n::JA, CopyOutcome::Manual),
+            i18n::JA.copy_manual
+        );
+        assert_eq!(
+            copy_message(&i18n::EN, CopyOutcome::Copied),
+            i18n::EN.copy_done
+        );
+        assert_eq!(
+            copy_message(&i18n::EN, CopyOutcome::Manual),
+            i18n::EN.copy_manual
+        );
     }
 }

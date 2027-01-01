@@ -34,6 +34,10 @@ Links under `## Documents` in `llms.txt` also appear as the viewer's document li
 
 Every heading gets a fixed id that the viewer derives from its text, and the link beside a heading shares it. Level 2 and 3 headings also appear in the in-page contents list, which scrolls to the chosen heading. A shared URL combines the document and the heading, like `…?page=docs/guide.md#h-add-a-page`, and opens at that heading. Because ids come from the heading text, renaming a heading or adding another one above it changes what an older shared URL points to (see the [guide](https://github.com/ENDOH-R/ai-first-markdown/blob/main/docs/guide.md)).
 
+**Document search in the development build (unavailable in v0.2.0)** — Type in the search box to search the listed titles and Markdown source in your browser. You can match part of a Japanese phrase or use any capitalization for English words. Search covers the first 50 documents up to 5 MiB in total. Your query stays in the browser. Reload the page to search updated files.
+
+The development build also lets you choose Auto, Light or Dark in the header. Use **Copy** beside a code block to copy it with its indentation and line breaks.
+
 ### Standard web hosting
 
 Use FTP or your host’s file manager to upload the contents of `site/` to the public directory, often called `public_html/`. Configure the MIME and security headers from `site/_headers` in the host’s settings. To add a manual to an existing site, upload them to `public_html/manual/` and open `https://example.com/manual/`.
@@ -46,13 +50,13 @@ Put the contents of `site/` and an empty `.nojekyll` file at the root of a publi
 
 Create a Pages project using **Direct Upload**. Drag the extracted `site/` folder into the upload area and deploy it. Open `https://<project>.pages.dev/`. Cloudflare Pages reads `_headers`, including the MIME and security headers in this package; verify them after deployment with `curl -sSI`.
 
-## Five reasons we think AI1stMD has room to grow
+## Benefits of AI1stMD
 
 1. **People and AI share one source.** Correct a step in a manual and the change appears in both the browser view and the Markdown an AI client retrieves.
 2. **Small edits stay small.** Even in a 100-page manual, fixing a typo on one page takes a single file upload.
 3. **AI tools can find relevant documents.** Group links by task in [llms.txt](https://endoh-r.github.io/ai-first-markdown/en/llms.txt) so tools that read the index can fetch the relevant Markdown directly.
 4. **You can change hosts.** Start in a subdirectory of your existing website and keep the same folder structure if you move.
-5. **Your writing can outlast the viewer.** Ordinary Markdown files keep working: the viewer adds the contents list and heading links on its own, and the same files support future features such as search or open in another editor today.
+5. **Your writing can outlast the viewer.** The same Markdown files support the contents list, heading links and document search. You can edit them in any text editor.
 
 ---
 

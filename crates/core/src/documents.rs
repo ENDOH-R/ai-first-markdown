@@ -42,6 +42,15 @@ pub struct DocumentEntry {
     pub path: DocumentPath,
 }
 
+/// Entries read from the index, plus whether the index held more entries.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DocumentIndex {
+    /// The entries the viewer may show, in written order.
+    pub entries: Vec<DocumentEntry>,
+    /// A further valid, distinct entry was written after the limit.
+    pub truncated: bool,
+}
+
 /// Errors returned while turning `llms.txt` bytes into entries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IndexError {
@@ -53,12 +62,20 @@ pub enum IndexError {
 
 /// Decodes `llms.txt` and returns its document entries.
 pub fn document_index(bytes: &[u8]) -> Result<Vec<DocumentEntry>, IndexError> {
+    document_index_report(bytes).map(|index| index.entries)
+}
+
+/// Decodes `llms.txt` and also reports whether entries were dropped.
+///
+/// The entry list itself is unchanged; the extra flag lets the reader (Phase
+/// 5A search) say that the index holds more documents than are shown.
+pub fn document_index_report(bytes: &[u8]) -> Result<DocumentIndex, IndexError> {
     let body = bytes.strip_prefix(crate::BOM).unwrap_or(bytes);
     if body.len() > MAX_INDEX_BYTES {
         return Err(IndexError::TooLarge { size: body.len() });
     }
     let text = std::str::from_utf8(body).map_err(|_| IndexError::InvalidUtf8)?;
-    Ok(parse_document_index(text))
+    Ok(parse_document_index_report(text))
 }
 
 /// Returns the entries of the `## Documents` section in written order.
@@ -66,6 +83,16 @@ pub fn document_index(bytes: &[u8]) -> Result<Vec<DocumentEntry>, IndexError> {
 /// Invalid entries are skipped instead of failing the whole list, so one
 /// mistyped line never hides the other documents.
 pub fn parse_document_index(markdown: &str) -> Vec<DocumentEntry> {
+    parse_document_index_report(markdown).entries
+}
+
+/// The entries of the `## Documents` section, and whether it was longer.
+///
+/// `truncated` is true when a further valid, distinct entry follows the
+/// [`MAX_INDEX_ENTRIES`] kept ones, whether it is the 51st line or the 51st
+/// valid link after invalid or duplicate lines. The list stops at the limit
+/// exactly as before; only the flag is new.
+pub fn parse_document_index_report(markdown: &str) -> DocumentIndex {
     let mut entries: Vec<DocumentEntry> = Vec::new();
     let mut seen: Vec<String> = Vec::new();
     let mut in_documents = false;
@@ -95,7 +122,8 @@ pub fn parse_document_index(markdown: &str) -> Vec<DocumentEntry> {
             Event::End(TagEnd::Link) => {
                 if let Some(href) = link.take() {
                     push_entry(&mut entries, &mut seen, &href, &label);
-                    if entries.len() >= MAX_INDEX_ENTRIES {
+                    // One entry past the limit is enough to know it was cut.
+                    if entries.len() > MAX_INDEX_ENTRIES {
                         break;
                     }
                 }
@@ -112,7 +140,9 @@ pub fn parse_document_index(markdown: &str) -> Vec<DocumentEntry> {
         }
     }
 
-    entries
+    let truncated = entries.len() > MAX_INDEX_ENTRIES;
+    entries.truncate(MAX_INDEX_ENTRIES);
+    DocumentIndex { entries, truncated }
 }
 
 fn push_entry(entries: &mut Vec<DocumentEntry>, seen: &mut Vec<String>, href: &str, label: &str) {
@@ -245,6 +275,68 @@ mod tests {
             entries[MAX_INDEX_ENTRIES - 1].title,
             format!("Doc {}", MAX_INDEX_ENTRIES - 1)
         );
+    }
+
+    #[test]
+    fn one_entry_past_the_limit_is_reported_without_changing_the_list() {
+        let mut markdown = String::from("## Documents\n\n");
+        for index in 0..MAX_INDEX_ENTRIES + 1 {
+            markdown.push_str(&format!("- [Doc {index}](docs/doc{index}.md)\n"));
+        }
+        let report = parse_document_index_report(&markdown);
+        assert!(report.truncated);
+        assert_eq!(report.entries.len(), MAX_INDEX_ENTRIES);
+        // The older API keeps returning exactly the same entries.
+        let entries = parse_document_index(&markdown);
+        assert_eq!(entries, report.entries);
+        assert_eq!(
+            entries[MAX_INDEX_ENTRIES - 1].title,
+            format!("Doc {}", MAX_INDEX_ENTRIES - 1)
+        );
+
+        // Exactly at the limit is not truncation.
+        markdown.truncate(markdown.rfind("- [").unwrap());
+        let report = parse_document_index_report(&markdown);
+        assert!(!report.truncated);
+        assert_eq!(report.entries.len(), MAX_INDEX_ENTRIES);
+    }
+
+    #[test]
+    fn the_entry_past_the_limit_must_be_valid_and_new() {
+        let mut markdown = String::from("## Documents\n\n");
+        for index in 0..MAX_INDEX_ENTRIES {
+            markdown.push_str(&format!("- [Doc {index}](docs/doc{index}.md)\n"));
+        }
+        for extra in [
+            "- [Duplicate](docs/doc0.md)\n",
+            "- [External](https://example.com/a.md)\n",
+            "- [Style](style.css)\n",
+            "- [](docs/empty.md)\n",
+        ] {
+            let report = parse_document_index_report(&(markdown.clone() + extra));
+            assert!(!report.truncated, "{extra}");
+            assert_eq!(report.entries.len(), MAX_INDEX_ENTRIES);
+        }
+        let report = parse_document_index_report(&(markdown + "- [Extra](docs/extra.md)\n"));
+        assert!(report.truncated);
+        assert_eq!(report.entries.len(), MAX_INDEX_ENTRIES);
+        assert!(report
+            .entries
+            .iter()
+            .all(|entry| entry.path.as_str() != "docs/extra.md"));
+    }
+
+    #[test]
+    fn byte_decoding_reports_truncation_too() {
+        let mut markdown = String::from("## Documents\n\n");
+        for index in 0..MAX_INDEX_ENTRIES + 1 {
+            markdown.push_str(&format!("- [Doc {index}](docs/doc{index}.md)\n"));
+        }
+        let report = document_index_report(markdown.as_bytes()).unwrap();
+        assert!(report.truncated);
+        assert_eq!(report.entries.len(), MAX_INDEX_ENTRIES);
+        assert_eq!(document_index(markdown.as_bytes()).unwrap(), report.entries);
+        assert_eq!(document_index_report(&[0xff]), Err(IndexError::InvalidUtf8));
     }
 
     #[test]
