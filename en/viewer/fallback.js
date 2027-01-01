@@ -13,8 +13,7 @@ window.setTimeout(() => {
   if (article) article.textContent = "";
   const box = document.querySelector("#error");
   if (box) {
+    // The HTML shell contains the localized guidance; reveal it as-is.
     box.hidden = false;
-    box.textContent =
-      "The viewer could not start. Open the Markdown source or the AI index above.";
   }
 }, 8000);

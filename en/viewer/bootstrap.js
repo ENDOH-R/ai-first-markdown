@@ -1,7 +1,9 @@
 import init, { run } from "./ai1stmd.js";
 
-const STARTUP_ERROR =
-  "The viewer could not start. Open the Markdown source or the AI index above.";
+// The shell owns the localized startup text. Cache it before the viewer clears
+// the error box so a later failure can restore the same message.
+const errorBox = document.querySelector("#error");
+const STARTUP_ERROR = errorBox ? errorBox.textContent : "";
 const INITIALIZATION_TIMEOUT_MS = 15000;
 
 function showStartupError() {

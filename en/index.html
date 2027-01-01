@@ -21,6 +21,8 @@
 </div>
 </header>
 <main>
+<nav id="documents" class="documents" aria-label="Documents" hidden></nav>
+<nav id="toc" class="toc" aria-label="On this page" hidden></nav>
 <div class="toolbar">
 <div class="switch" role="group" aria-label="Reading mode">
 <button type="button" id="rendered" aria-pressed="true" disabled>Preview</button>
@@ -34,9 +36,9 @@
 <section class="sheet" aria-label="Document">
 <article id="document" aria-live="polite"></article>
 <pre id="source" hidden></pre>
-<p id="error" hidden></p>
+<p id="error" hidden>The viewer could not start. Open the Markdown source or the AI index above.</p>
 <noscript>
-<p>JavaScript is disabled. Open the <a href="./index.md">Home source</a> or <a href="./llms.txt">AI index</a>.</p>
+<p>JavaScript is disabled. Open the <a href="./index.md">Home source</a> or the <a href="./llms.txt">AI index</a>.</p>
 </noscript>
 </section>
 <footer>Written in Markdown. Rendered in your browser with Rust and WebAssembly.</footer>
