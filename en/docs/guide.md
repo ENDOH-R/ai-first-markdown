@@ -1,6 +1,6 @@
 # Publishing guide
 
-1. [Download the English ZIP](https://github.com/ENDOH-R/ai-first-markdown/releases/download/v0.2.0/ai1stmd-0.2.0-en.zip) and extract it. The English ZIP includes the viewer and these sample pages.
+1. [Download the English ZIP](https://github.com/ENDOH-R/ai-first-markdown/releases/download/v0.3.0/ai1stmd-0.3.0-en.zip) and extract it. The English ZIP includes the viewer and these sample pages.
 2. From the extracted folder, run the command below and open [the local site](http://127.0.0.1:8000/).
 3. Edit `site/index.md` and reload the browser to see your changes.
 
