@@ -1,15 +1,22 @@
+"""Serve one extracted distribution to the browser harnesses.
+
+The harness passes port 0, so the OS picks a free port and no run can collide
+with a leftover listener from the previous one. Before each stage can fail the
+child records it — requested port, bound port, listening, or the exception — in
+a JSON state file, together with its pid and elapsed time. The parent reads that
+file and only starts Chrome after the listener answers the per-run probe path,
+so an unrelated process that happens to hold the port is reported instead of
+being mistaken for this server.
+"""
 import gzip
 import http.server
+import json
 import os
 import sys
 import threading
 import time
+import traceback
 import urllib.parse
-
-ROOT = os.path.abspath(sys.argv[1])
-LOG = os.path.abspath(sys.argv[2])
-PORT = int(sys.argv[3])
-
 
 TYPES = {
     ".html": "text/html; charset=utf-8",
@@ -25,11 +32,60 @@ TYPES = {
 
 _lock = threading.Lock()
 
+ROOT = ""
+LOG = ""
+STATE = ""
+PROBE = ""
+STARTED = time.monotonic()
+
 
 def log(line):
+    if not LOG:
+        return
     with _lock:
         with open(LOG, "a", encoding="utf-8") as handle:
             handle.write(line + "\n")
+
+
+def read_stage(path):
+    """The stage already recorded, so a later report cannot hide the first one."""
+    if not path:
+        return ""
+    try:
+        with open(path, encoding="utf-8") as handle:
+            value = json.load(handle)
+    except (OSError, ValueError):
+        return ""
+    return str(value.get("stage", "")) if isinstance(value, dict) else ""
+
+
+def write_state(path, stage, **extra):
+    """Record a startup stage for the parent, atomically and without raising.
+
+    A missing or broken state file is itself a reportable fact, so this helper
+    never masks the failure that is being recorded.
+    """
+    if not path:
+        return
+    payload = {"pid": os.getpid(), "stage": stage,
+               "elapsed": round(time.monotonic() - STARTED, 4)}
+    payload.update({key: value for key, value in extra.items() if value is not None})
+    temporary = path + ".tmp"
+    try:
+        with open(temporary, "w", encoding="utf-8") as handle:
+            json.dump(payload, handle, ensure_ascii=False, sort_keys=True)
+        os.replace(temporary, path)
+    except OSError:
+        pass
+
+
+def failure_record(state_path, message):
+    """Record a startup failure without hiding the stage that explains it."""
+    recorded = read_stage(state_path)
+    if recorded.endswith("-failed"):
+        return recorded
+    write_state(state_path, "failed", error=message)
+    return "failed"
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -46,6 +102,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def handle_request(self, head_only):
         raw_path = urllib.parse.urlsplit(self.path).path
+        if PROBE and raw_path == "/__probe__/" + PROBE:
+            # Only this child knows the token, so its answer identifies the run.
+            body = ("ai1stmd-probe " + PROBE).encode()
+            self.send_simple(200, body, "text/plain; charset=utf-8", head_only)
+            return
         path = urllib.parse.unquote(raw_path)
         log("GET " + path)
 
@@ -107,8 +168,69 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
 class Server(http.server.ThreadingHTTPServer):
     daemon_threads = True
-    allow_reuse_address = True
+
+    def __init__(self, address, handler, state=""):
+        self.state_path = state
+        super().__init__(address, handler)
+
+    def server_bind(self):
+        write_state(self.state_path, "bind", port=self.server_address[1])
+        try:
+            super().server_bind()
+        except OSError as error:
+            write_state(self.state_path, "bind-failed",
+                        error=f"{type(error).__name__}: {error}")
+            raise
+        write_state(self.state_path, "bound", port=self.server_address[1])
+
+    def server_activate(self):
+        try:
+            super().server_activate()
+        except OSError as error:
+            write_state(self.state_path, "listen-failed",
+                        error=f"{type(error).__name__}: {error}")
+            raise
+        write_state(self.state_path, "listening", port=self.server_address[1])
+
+
+def main(argv):
+    """Serve `argv[0]` and report the startup stages on `argv[3]`.
+
+    argv: root log [port] [state-file] [probe-token]
+    """
+    global ROOT, LOG, STATE, PROBE
+    if len(argv) < 2:
+        print("usage: server.py <root> <log> [port] [state] [probe]", file=sys.stderr)
+        return 2
+    ROOT = os.path.abspath(argv[0])
+    LOG = os.path.abspath(argv[1])
+    port = int(argv[2]) if len(argv) > 2 and argv[2] else 0
+    STATE = os.path.abspath(argv[3]) if len(argv) > 3 and argv[3] else ""
+    PROBE = argv[4] if len(argv) > 4 else ""
+    try:
+        server = Server(("127.0.0.1", port), Handler, STATE)
+    except OSError as error:
+        message = (f"cannot serve {ROOT} on 127.0.0.1:{port}: "
+                   f"{type(error).__name__}: {error}")
+        print(message, file=sys.stderr)
+        # Keep a stage-specific record (bind-failed, listen-failed) when there is
+        # one: it names where the startup stopped.
+        failure_record(STATE, message)
+        return 1
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+    return 0
 
 
 if __name__ == "__main__":
-    Server(("127.0.0.1", PORT), Handler).serve_forever()
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except SystemExit:
+        raise
+    except BaseException:
+        traceback.print_exc()
+        sys.exit(1)

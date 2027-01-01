@@ -5,12 +5,20 @@ DevTools pipe is given those same numbers, so the server handle was overwritten
 and closed, and Python reported `OSError: [Errno 9] Bad file descriptor` while
 finalizing it. Exit status still looked successful, so CI never noticed.
 """
+import contextlib
+import http.client
+import io
+import json
+import os
 import subprocess
 import sys
 from pathlib import Path
 import tempfile
 import textwrap
+import time
+import types
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 BROWSER = ROOT / "tests" / "browser"
@@ -176,6 +184,367 @@ class DescriptorHygieneTests(unittest.TestCase):
                 checker.wait_ready(server, log, timeout=5.0)
             self.assertIn("cannot bind 127.0.0.1", str(caught.exception))
             server.wait(timeout=5)
+
+
+FAKE_CHILD = r"""
+import json
+import os
+import sys
+import time
+
+root, requests, port, state, token = sys.argv[1:6]
+stage = os.environ.get("FAKE_STAGE", "listening")
+reported = int(os.environ.get("FAKE_PORT", port))
+if stage != "silent":
+    payload = {"pid": os.getpid(), "stage": stage, "port": reported, "elapsed": 0.01}
+    if stage.endswith("-failed"):
+        payload["error"] = os.environ.get("FAKE_ERROR",
+                                          "OSError: [Errno 48] Address already in use")
+    with open(state + ".tmp", "w", encoding="utf-8") as handle:
+        json.dump(payload, handle)
+    os.replace(state + ".tmp", state)
+if os.environ.get("FAKE_EXIT") is not None:
+    sys.stderr.write(os.environ.get("FAKE_STDERR", "fake child stopped\n"))
+    sys.stderr.flush()
+    sys.exit(int(os.environ["FAKE_EXIT"]))
+time.sleep(30)
+"""
+
+class GarbledPeer:
+    """A socket stand-in whose peer answers with a line that is not HTTP."""
+
+    def makefile(self, mode):
+        return io.BytesIO(b"garbled status line\r\n\r\n")
+
+
+class GarbledConnection:
+    """A connection stand-in, so `probe_http` parses a real bad status line."""
+
+    def __init__(self, host, port, timeout=None):
+        self.host, self.port, self.timeout = host, port, timeout
+        self.requested = None
+        self.closed = False
+
+    def request(self, method, path):
+        self.requested = method + " " + path
+
+    def getresponse(self):
+        response = http.client.HTTPResponse(GarbledPeer())
+        response.begin()                # a real connection parses the line here
+        return response
+
+    def close(self):
+        self.closed = True
+
+
+READY_PROBE = lambda port, token: (True, "ai1stmd-probe " + token)
+
+
+class StartupProtocolTests(unittest.TestCase):
+    """P1: the port comes from the OS and the listener must prove who it is.
+
+    A fixed port reused by consecutive runs, plus "a TCP accept means ready",
+    turned the English run's real failure into `no diagnostic output`. These
+    tests drive the readiness protocol with a fake child, so they need no
+    socket: the stages, the exit code, the probe identity and the report are
+    what regress here.
+    """
+
+    def setUp(self):
+        self.control = browser_module("server_control")
+        self.workspace = tempfile.TemporaryDirectory()
+        self.base = Path(self.workspace.name)
+        self.child_script = self.base / "fake_child.py"
+        self.child_script.write_text(FAKE_CHILD, encoding="utf-8")
+        self.root = self.base / "root"
+        self.root.mkdir()
+        (self.root / "index.md").write_text("# x", encoding="utf-8")
+        self.children = []
+
+    def tearDown(self):
+        for child in self.children:
+            try:
+                self.control.stop(child)
+            except Exception:                      # pragma: no cover - cleanup only
+                pass
+        self.workspace.cleanup()
+
+    def spawn(self, **environment):
+        env = dict(os.environ)
+        env.update(environment)
+        child = self.control.start(
+            self.root,
+            self.base / "requests.log",
+            self.base / "server.log",
+            script=self.child_script,
+            probe="fixed-token",
+            env=env,
+        )
+        self.children.append(child)
+        return child
+
+    def test_the_port_is_the_one_the_child_reported(self):
+        child = self.spawn(FAKE_PORT="49876")
+        self.control.wait_ready(child, timeout=10, probe=READY_PROBE)
+        self.assertEqual(child.port, 49876)
+        self.assertEqual(child.origin, "http://127.0.0.1:49876")
+        self.assertEqual(child.url("/project/"), "http://127.0.0.1:49876/project/")
+        state = self.control.read_state(child.state_path)
+        self.assertEqual(state["stage"], "listening")
+        self.assertEqual(state["port"], 49876)
+
+    def test_the_port_is_unknown_until_the_probe_succeeds(self):
+        child = self.spawn(FAKE_STAGE="silent")
+        with self.assertRaises(self.control.StartupError):
+            child.origin                                    # before wait_ready
+        self.assertIsNone(child.port)
+
+    def test_a_child_that_stops_mid_startup_is_reported_with_its_stage(self):
+        child = self.spawn(FAKE_STAGE="bind-failed", FAKE_EXIT="1",
+                           FAKE_STDERR="bind failed on 127.0.0.1:0\n")
+        with self.assertRaises(self.control.StartupError) as caught:
+            self.control.wait_ready(child, timeout=10, probe=READY_PROBE)
+        message = str(caught.exception)
+        self.assertIn("stage=bind-failed", message)
+        self.assertIn("child exited with code 1", message)
+        self.assertIn("Address already in use", message)
+        self.assertIn("bind failed on 127.0.0.1:0", message)
+        self.assertIn("last connection error: none", message)
+        self.assertIn("of 10.00s", message)
+        self.assertIsNone(child.port)
+
+    def test_a_child_that_never_reports_is_not_ready(self):
+        child = self.spawn(FAKE_STAGE="silent")
+        started = time.monotonic()
+        with self.assertRaises(self.control.StartupError) as caught:
+            self.control.wait_ready(child, timeout=0.4, probe=READY_PROBE)
+        self.assertGreaterEqual(time.monotonic() - started, 0.4)
+        message = str(caught.exception)
+        self.assertIn("child still running", message)
+        self.assertIn("no state file written", message)
+        self.assertIn("last connection error: none", message)
+        self.assertIn("of 0.40s", message)
+
+    def test_a_listener_that_cannot_answer_the_probe_is_another_process(self):
+        child = self.spawn(FAKE_PORT="49877")
+        with self.assertRaises(self.control.StartupError) as caught:
+            self.control.wait_ready(
+                child, timeout=10,
+                probe=lambda port, token: (False, "unexpected probe body: other service"))
+        message = str(caught.exception)
+        self.assertIn("another process answers on 127.0.0.1:49877", message)
+        self.assertIn("other service", message)
+        self.assertIsNone(child.port, "Chrome must not be pointed at that port")
+
+    def test_an_answer_that_is_not_http_is_reported_with_its_evidence(self):
+        """P2: `BadStatusLine` is an `HTTPException`, not an `OSError`.
+
+        A listener that accepts the connection and then writes something that
+        is not HTTP escaped `probe_http` entirely, so `wait_ready` raised a bare
+        traceback instead of the stage, exit code and last error it promises.
+        """
+        child = self.spawn(FAKE_PORT="49878")
+        with mock.patch.object(self.control.http.client, "HTTPConnection",
+                               GarbledConnection):
+            ok, detail = self.control.probe_http(49878, "fixed-token")
+            self.assertFalse(ok, "a garbled answer is not this run's child")
+            self.assertIn("BadStatusLine", detail)
+            with self.assertRaises(self.control.StartupError) as caught:
+                self.control.wait_ready(child, timeout=0.4)
+        message = str(caught.exception)
+        self.assertIn("stage=listening", message)
+        self.assertIn("child still running", message)
+        self.assertIn("last connection error: BadStatusLine", message)
+        self.assertIn("of 0.40s", message)
+        self.assertIsNone(child.port, "Chrome must not be pointed at that port")
+
+    def test_the_probe_must_carry_this_runs_token(self):
+        self.assertTrue(self.control.check_probe(b"ai1stmd-probe abc123", "abc123")[0])
+        for body in (b"ai1stmd-probe abc124", b"ok", b""):
+            self.assertFalse(self.control.check_probe(body, "abc123")[0], body)
+        self.assertFalse(self.control.check_probe(None, "abc123")[0])
+
+    def test_a_partial_or_broken_state_file_is_not_trusted(self):
+        path = self.base / "broken.state"
+        self.assertIsNone(self.control.read_state(path))
+        path.write_text('{"stage": "list', encoding="utf-8")
+        self.assertIsNone(self.control.read_state(path))
+        path.write_text('["listening"]', encoding="utf-8")
+        self.assertIsNone(self.control.read_state(path))
+
+    def test_the_child_records_each_stage_with_pid_and_elapsed(self):
+        server = browser_module("server")
+        path = self.base / "stage.state"
+        server.write_state(str(path), "listening", port=43210)
+        state = json.loads(path.read_text(encoding="utf-8"))
+        self.assertEqual(state["stage"], "listening")
+        self.assertEqual(state["port"], 43210)
+        self.assertEqual(state["pid"], os.getpid())
+        self.assertGreaterEqual(state["elapsed"], 0.0)
+        self.assertFalse((self.base / "stage.state.tmp").exists())
+        server.write_state("", "listening")             # nothing to record, no raise
+
+    def test_a_recorded_bind_failure_is_not_overwritten(self):
+        server = browser_module("server")
+        path = self.base / "stage.state"
+        server.write_state(str(path), "bind-failed", error="PermissionError: [Errno 1]")
+        self.assertEqual(server.failure_record(str(path), "cannot serve"), "bind-failed")
+        state = json.loads(path.read_text(encoding="utf-8"))
+        self.assertEqual(state["stage"], "bind-failed")
+        self.assertEqual(state["error"], "PermissionError: [Errno 1]")
+        # A startup that cannot say where it stopped still leaves a record.
+        self.assertEqual(server.failure_record("", "cannot serve"), "failed")
+        fresh = self.base / "fresh.state"
+        self.assertEqual(server.failure_record(str(fresh), "cannot serve"), "failed")
+        self.assertEqual(json.loads(fresh.read_text(encoding="utf-8"))["error"], "cannot serve")
+
+    def test_the_bind_stage_is_recorded_before_serving_starts(self):
+        server = browser_module("server")
+        source = (BROWSER / "server.py").read_text(encoding="utf-8")
+        for stage in ('"bind"', '"bound"', '"listening"', '"bind-failed"', '"listen-failed"'):
+            self.assertIn(stage, source)
+        # Port 0 comes from the harness; the child reports what it got.
+        self.assertIn('Server(("127.0.0.1", port)', source)
+        self.assertIn("self.server_address[1]", source)
+        self.assertTrue(callable(server.main))
+
+    def test_both_harnesses_take_the_port_from_the_server(self):
+        checker = (BROWSER / "check_language.py").read_text(encoding="utf-8")
+        runner = (BROWSER / "run_tests.py").read_text(encoding="utf-8")
+        server = (BROWSER / "server.py").read_text(encoding="utf-8")
+        for name, source in (("check_language.py", checker), ("run_tests.py", runner)):
+            self.assertNotIn("18742", source, name)
+            self.assertNotIn("18741", source, name)
+            self.assertIn("PORT = server.port", source, name)
+            self.assertIn("ORIGIN = server.origin", source, name)
+            self.assertIn("wait_ready(server", source, name)
+        # The old readiness test threw its evidence away; it must stay gone.
+        self.assertNotIn("socket.create_connection", checker)
+        self.assertNotIn("no diagnostic output", checker)
+        # A startup failure must read as a report, not as a traceback.
+        self.assertIn("server_control.StartupError", runner)
+        self.assertIn("error: comprehensive check failed", runner)
+        # argv: root log port state-file probe-token
+        self.assertIn('Server(("127.0.0.1", port)', server)
+        self.assertIn('"/__probe__/"', server)
+        self.assertIn('write_state(self.state_path, "listening"', server)
+
+
+class ServerShutdownTests(unittest.TestCase):
+    """P2: each harness stops the server exactly once.
+
+    `server_control.stop` used to be called only beside `browser.close()` and
+    only after a startup that raised `StartupError`, so an unexpected
+    `wait_ready` error, a `Browser` constructor that raised, or a `close` that
+    raised all left the listener running after the harness had gone. These
+    tests drive the real `main()` of both harnesses with the server and Chrome
+    mocked, so the shutdown path is what regresses here.
+    """
+
+    def setUp(self):
+        self.control = browser_module("server_control")
+        self.runner = browser_module("run_tests")
+        self.checker = browser_module("check_language")
+        self.workspace = tempfile.TemporaryDirectory()
+        self.base = Path(self.workspace.name)
+        # Only the shape of an extracted site matters: Chrome and the server
+        # are replaced, so nothing outside this directory is touched.
+        self.site = self.base / "site"
+        (self.site / "viewer").mkdir(parents=True)
+        (self.site / "docs").mkdir()
+        (self.site / "index.html").write_text('<html lang="ja"></html>', encoding="utf-8")
+        (self.site / "viewer" / "ai1stmd_bg.wasm").write_bytes(b"\0asm\1\0\0\0")
+        self.server = types.SimpleNamespace(
+            port=43210,
+            origin="http://127.0.0.1:43210",
+            pid=4242,
+            log_path=self.base / "server.log",
+        )
+        self.output = io.StringIO()
+
+    def tearDown(self):
+        self.workspace.cleanup()
+
+    @contextlib.contextmanager
+    def harness(self, module, browser):
+        """Run one harness with its server and Chrome mocked; yield its stop."""
+        if module is self.runner:
+            argv = ["run_tests.py", "--site", str(self.site)]
+        else:
+            argv = ["check_language.py", "--site", str(self.site), "--lang", "ja"]
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(contextlib.redirect_stdout(self.output))
+            stack.enter_context(
+                mock.patch.object(self.control, "start", return_value=self.server))
+            stack.enter_context(
+                mock.patch.object(self.control, "wait_ready", return_value=self.server))
+            stack.enter_context(mock.patch.object(module, "Browser", browser))
+            stack.enter_context(mock.patch.object(self.runner, "ROOT",
+                                                  str(self.base / "root")))
+            stack.enter_context(mock.patch.object(sys, "argv", argv))
+            yield stack.enter_context(
+                mock.patch.object(self.control, "stop", return_value=0))
+
+    def test_run_tests_stops_the_server_when_wait_ready_raises_unexpectedly(self):
+        chrome = mock.Mock()
+        with self.harness(self.runner, chrome) as stop:
+            with mock.patch.object(self.control, "wait_ready",
+                                   side_effect=ValueError("unexpected wait")):
+                with self.assertRaises(ValueError) as caught:
+                    self.runner.main()
+        self.assertEqual(str(caught.exception), "unexpected wait")
+        chrome.assert_not_called()
+        stop.assert_called_once_with(self.server)
+
+    def test_run_tests_stops_the_server_when_chrome_cannot_start(self):
+        chrome = mock.Mock(side_effect=RuntimeError("chrome is missing"))
+        with self.harness(self.runner, chrome) as stop:
+            with self.assertRaises(RuntimeError) as caught:
+                self.runner.main()
+        self.assertEqual(str(caught.exception), "chrome is missing")
+        stop.assert_called_once_with(self.server)
+
+    def test_run_tests_stops_the_server_when_chrome_cannot_close(self):
+        chrome = mock.Mock()
+        chrome.close.side_effect = OSError("close failed")
+        with self.harness(self.runner, mock.Mock(return_value=chrome)) as stop:
+            with mock.patch.object(self.runner, "check_direct_fetches",
+                                   side_effect=RuntimeError("page check failed")):
+                with self.assertRaises(OSError) as caught:
+                    self.runner.main()
+        self.assertEqual(str(caught.exception), "close failed")
+        chrome.close.assert_called_once_with()
+        stop.assert_called_once_with(self.server)
+
+    def test_check_language_stops_the_server_when_wait_ready_raises_unexpectedly(self):
+        chrome = mock.Mock()
+        with self.harness(self.checker, chrome) as stop:
+            with mock.patch.object(self.control, "wait_ready",
+                                   side_effect=ValueError("unexpected wait")):
+                with self.assertRaises(ValueError) as caught:
+                    self.checker.main()
+        self.assertEqual(str(caught.exception), "unexpected wait")
+        chrome.assert_not_called()
+        stop.assert_called_once_with(self.server)
+
+    def test_check_language_stops_the_server_when_chrome_cannot_start(self):
+        chrome = mock.Mock(side_effect=RuntimeError("chrome is missing"))
+        with self.harness(self.checker, chrome) as stop:
+            with self.assertRaises(RuntimeError) as caught:
+                self.checker.main()
+        self.assertEqual(str(caught.exception), "chrome is missing")
+        stop.assert_called_once_with(self.server)
+
+    def test_check_language_stops_the_server_when_chrome_cannot_close(self):
+        chrome = mock.Mock()
+        chrome.open_page.side_effect = RuntimeError("no page")
+        chrome.close.side_effect = OSError("close failed")
+        with self.harness(self.checker, mock.Mock(return_value=chrome)) as stop:
+            with self.assertRaises(OSError) as caught:
+                self.checker.main()
+        self.assertEqual(str(caught.exception), "close failed")
+        chrome.close.assert_called_once_with()
+        stop.assert_called_once_with(self.server)
 
 
 if __name__ == "__main__":

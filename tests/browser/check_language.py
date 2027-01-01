@@ -28,17 +28,17 @@ import argparse
 import json
 import os
 import shutil
-import socket
-import subprocess
 import sys
 import time
 from pathlib import Path
 import tempfile
 
+import server_control
 from cdp import Browser, CDPError
 
-HERE = Path(__file__).resolve().parent
-PORT = 18742
+# The OS picks the port when the server starts; main() replaces both values with
+# the port the child reported before any check builds a URL.
+PORT = 0
 ORIGIN = f"http://127.0.0.1:{PORT}"
 BASES = ("/", "/project/")
 
@@ -237,38 +237,17 @@ def start_server(root, requests, diagnostics):
     fd 3 and 4 for the DevTools pipe, and a lingering server handle used to be
     destroyed when Chrome claimed those numbers, leaving an EBADF at exit.
     """
-    requests.write_bytes(b"")
-    diagnostics.write_bytes(b"")
-    with open(diagnostics, "wb") as log:
-        server = subprocess.Popen(
-            [sys.executable, str(HERE / "server.py"), str(root), str(requests), str(PORT)],
-            stdout=subprocess.DEVNULL,
-            stderr=log,
-        )
-    return server
+    return server_control.start(root, requests, diagnostics)
 
 
-def read_diagnostics(path):
-    try:
-        return path.read_text(encoding="utf-8", errors="replace").strip()
-    except OSError:
-        return ""
+def wait_ready(server, diagnostics=None, timeout=15.0):
+    """Wait until this child is listening and answers its own probe token.
 
-
-def wait_ready(server, diagnostics, timeout=15.0):
-    """Wait until the server accepts connections, or explain why it did not."""
-    deadline = time.time() + timeout
-    while time.time() < deadline:
-        if server.poll() is not None:
-            break
-        try:
-            with socket.create_connection(("127.0.0.1", PORT), timeout=0.5):
-                return
-        except OSError:
-            time.sleep(0.05)
-    detail = read_diagnostics(diagnostics)
-    reason = detail.splitlines()[-1] if detail else "no diagnostic output"
-    raise RuntimeError(f"static server unavailable on 127.0.0.1:{PORT}: {reason}")
+    A plain TCP accept was not enough: a leftover listener or a child that died
+    before binding both looked ready. `server_control` reports the stage, the
+    exit code, the last connection error and the elapsed time instead.
+    """
+    return server_control.wait_ready(server, timeout=timeout, diagnostics=diagnostics)
 
 
 def visit(browser, session, url):
@@ -599,7 +578,35 @@ def check_startup_failure(browser, session, expected, lang, base):
         record(label + ": 日本語で表示", has_cjk(value["errorText"]), value["errorText"])
 
 
+def run_checks(server, diagnostics, workspace, requests, args, expected):
+    """Exercise both deployment bases against one ready server.
+
+    main() owns the server and stops it exactly once whatever happens here,
+    including a startup that never became ready and a Chrome that would not
+    start. Chrome is closed first, in this function's own finally.
+    """
+    global PORT, ORIGIN
+    wait_ready(server, diagnostics)
+    PORT = server.port
+    ORIGIN = server.origin
+    print(f"static server {ORIGIN} (pid {server.pid})")
+    browser = Browser(os.path.join(workspace, "profile"))
+    try:
+        session = browser.open_page()
+        for base in BASES:
+            check_normal(browser, session, expected, args.lang, base)
+            check_missing_document(browser, session, expected, args.lang, base)
+            check_rejected_document(browser, session, expected, base)
+            check_startup_failure(browser, session, expected, args.lang, base)
+            check_japanese_document(browser, session, expected, base)
+            check_rejected_japanese(browser, session, expected, base, requests)
+            check_contents(browser, session, expected, args.lang, base, requests)
+    finally:
+        browser.close()
+
+
 def main():
+    global PORT, ORIGIN
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--site", type=Path, required=True)
     parser.add_argument("--lang", choices=("ja", "en"), required=True)
@@ -614,27 +621,10 @@ def main():
         requests = base_dir / "requests.log"
         diagnostics = base_dir / "server.log"
         server = start_server(root, requests, diagnostics)
-        browser = None
         try:
-            wait_ready(server, diagnostics)
-            browser = Browser(os.path.join(workspace, "profile"))
-            session = browser.open_page()
-            for base in BASES:
-                check_normal(browser, session, expected, args.lang, base)
-                check_missing_document(browser, session, expected, args.lang, base)
-                check_rejected_document(browser, session, expected, base)
-                check_startup_failure(browser, session, expected, args.lang, base)
-                check_japanese_document(browser, session, expected, base)
-                check_rejected_japanese(browser, session, expected, base, requests)
-                check_contents(browser, session, expected, args.lang, base, requests)
+            run_checks(server, diagnostics, workspace, requests, args, expected)
         finally:
-            if browser is not None:
-                browser.close()
-            server.terminate()
-            try:
-                server.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                server.kill()
+            server_control.stop(server)
 
     failed = [item for item in results if not item["ok"]]
     print(f"\n{args.lang}: {len(results) - len(failed)}/{len(results)} checks passed")

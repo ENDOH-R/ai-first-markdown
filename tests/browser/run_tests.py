@@ -9,6 +9,7 @@ import time
 
 from pathlib import Path
 import tempfile
+import server_control
 from cdp import Browser, CDPError
 # The ja archive is the default deployment; its labels live with the rest of
 # the language expectations so the two harnesses cannot drift apart.
@@ -25,7 +26,10 @@ workspace = tempfile.TemporaryDirectory()
 BASE = workspace.name
 ROOT = os.path.join(BASE, "root")
 LOG = os.path.join(BASE, "requests.log")
-PORT = 18741
+DIAGNOSTICS = os.path.join(BASE, "server.log")
+# The OS picks the port when the server starts; main() replaces both values with
+# the port the child reported before any check builds a URL.
+PORT = 0
 ORIGIN = f"http://127.0.0.1:{PORT}"
 
 results = []
@@ -1383,6 +1387,7 @@ def check_broken_image(session, browser):
 
 
 def main():
+    global PORT, ORIGIN
     parser = argparse.ArgumentParser()
     parser.add_argument("--site", type=Path, default=HERE.parents[1] / "site")
     site = parser.parse_args().site
@@ -1395,16 +1400,15 @@ def main():
     broken = Path(ROOT) / "missing-wasm"
     shutil.copytree(site, broken)
     (broken / "viewer/ai1stmd_bg.wasm").unlink()
-    server = subprocess.Popen(
-        [sys.executable, str(HERE / "server.py"), ROOT, LOG, str(PORT)],
-        stdout=subprocess.DEVNULL,
 
-    )
-    time.sleep(0.6)
-    if server.poll() is not None:
-        raise RuntimeError("Test server failed to start")
-    browser = Browser(os.path.join(BASE, "profile-main"))
-    try:
+    def run_checks(browser):
+        """Every check, so main() can guard Chrome and the server around it.
+
+        The checks stay nested so their indentation does not move: main()
+        closes Chrome in the inner finally and stops the server exactly once in
+        the outer one, which also covers a startup that failed and a Chrome
+        that never started.
+        """
         check_direct_fetches("/", os.path.join(ROOT))
         check_direct_fetches("/project/", os.path.join(ROOT, "project"))
 
@@ -1529,10 +1533,20 @@ def main():
             handle.write(original_guide)
         with open(css_path, "w", encoding="utf-8") as handle:
             handle.write(original_css)
+
+    server = server_control.start(ROOT, LOG, DIAGNOSTICS)
+    try:
+        server_control.wait_ready(server)
+        PORT = server.port
+        ORIGIN = server.origin
+        print(f"static server {ORIGIN} (pid {server.pid})")
+        browser = Browser(os.path.join(BASE, "profile-main"))
+        try:
+            run_checks(browser)
+        finally:
+            browser.close()
     finally:
-        browser.close()
-        server.terminate()
-        server.wait(timeout=5)
+        server_control.stop(server)
     failed = [item for item in results if not item["ok"]]
     print(f"\n{len(results) - len(failed)}/{len(results)} checks passed")
     if failed:
@@ -1543,4 +1557,8 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except server_control.StartupError as error:
+        print(f"error: comprehensive check failed: {error}", file=sys.stderr)
+        sys.exit(1)
