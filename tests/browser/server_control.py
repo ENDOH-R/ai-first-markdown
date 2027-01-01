@@ -34,6 +34,9 @@ SERVER = HERE / "server.py"
 PROBE_PATH = "/__probe__/"
 PROBE_BODY = "ai1stmd-probe {token}"
 TAIL_LINES = 6
+# How long a child that reported a terminal failure may take to actually
+# exit before the readiness report stops waiting for its exit code.
+EXIT_GRACE = 1.0
 
 
 class StartupError(RuntimeError):
@@ -194,6 +197,26 @@ def describe(child, timeout, last_error, state, tail=""):
     return "; ".join(parts)
 
 
+def await_exit(child, deadline, grace=EXIT_GRACE):
+    """Give a child that reported a terminal failure time to actually exit.
+
+    The child writes `-failed` just before it calls `sys.exit`, so the parent
+    can read that stage while the child is still tearing down. Without this
+    wait the report raced the OS and sometimes said "child still running"
+    instead of naming the exit code. The wait is capped and bounded by the
+    caller's remaining deadline, so a hung child cannot stretch startup
+    detection; `timeout` in `Popen.wait` raises `TimeoutExpired` rather than
+    exiting the child, and the caller keeps the evidence it already has.
+    """
+    remaining = min(grace, deadline - time.monotonic())
+    if remaining > 0 and child.poll() is None:
+        try:
+            return child.wait(timeout=remaining)
+        except subprocess.TimeoutExpired:
+            pass
+    return child.poll()
+
+
 def wait_ready(child, timeout=15.0, probe=None, interval=0.05, diagnostics=None):
     """Wait for the stage file and for this child's own probe answer."""
     probe = probe or probe_http
@@ -208,6 +231,9 @@ def wait_ready(child, timeout=15.0, probe=None, interval=0.05, diagnostics=None)
         if state:
             stage = str(state.get("stage", ""))
             if stage.endswith("-failed"):
+                # The stage is terminal for the child, not yet for the report:
+                # let the exit land so `describe` can name its code.
+                await_exit(child, deadline)
                 raise StartupError(describe(child, timeout, last_error, state,
                                             read_tail(tail_path)))
             if stage == "listening" and state.get("port"):

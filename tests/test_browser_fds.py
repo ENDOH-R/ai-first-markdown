@@ -206,6 +206,9 @@ if stage != "silent":
 if os.environ.get("FAKE_EXIT") is not None:
     sys.stderr.write(os.environ.get("FAKE_STDERR", "fake child stopped\n"))
     sys.stderr.flush()
+    # A real child records its failure before it finishes exiting, so the
+    # parent can read `-failed` while this process is still alive.
+    time.sleep(float(os.environ.get("FAKE_EXIT_DELAY", "0")))
     sys.exit(int(os.environ["FAKE_EXIT"]))
 time.sleep(30)
 """
@@ -310,6 +313,46 @@ class StartupProtocolTests(unittest.TestCase):
         self.assertIn("Address already in use", message)
         self.assertIn("bind failed on 127.0.0.1:0", message)
         self.assertIn("last connection error: none", message)
+        self.assertIn("of 10.00s", message)
+        self.assertIsNone(child.port)
+
+    def test_a_failure_stage_waits_for_the_child_to_exit(self):
+        """The stage is written before `sys.exit`, so the exit code is late.
+
+        The regression this fixes is a race, not a behaviour: reading
+        `bind-failed` while the child is still tearing down reported "child
+        still running" and dropped the exit code. The delay makes the ordering
+        deterministic instead of hope-dependent.
+        """
+        child = self.spawn(FAKE_STAGE="bind-failed", FAKE_EXIT="1",
+                           FAKE_EXIT_DELAY="0.3",
+                           FAKE_STDERR="bind failed on 127.0.0.1:0\n")
+        with self.assertRaises(self.control.StartupError) as caught:
+            self.control.wait_ready(child, timeout=10, probe=READY_PROBE)
+        message = str(caught.exception)
+        self.assertIn("stage=bind-failed", message)
+        self.assertIn("child exited with code 1", message)
+        self.assertNotIn("child still running", message)
+        self.assertIn("bind failed on 127.0.0.1:0", message)
+        self.assertIsNone(child.port)
+
+    def test_a_failure_stage_that_never_exits_keeps_its_evidence(self):
+        """A hung child must not stretch startup detection past its deadline.
+
+        The wait for the exit code is capped, so a child that recorded a
+        failure and then hung is reported promptly with the stage, the error
+        and its own liveness, instead of blocking for the full timeout.
+        """
+        child = self.spawn(FAKE_STAGE="bind-failed")
+        started = time.monotonic()
+        with self.assertRaises(self.control.StartupError) as caught:
+            self.control.wait_ready(child, timeout=10, probe=READY_PROBE)
+        elapsed = time.monotonic() - started
+        self.assertLess(elapsed, 3.0, f"waited {elapsed:.2f}s for a hung child")
+        message = str(caught.exception)
+        self.assertIn("stage=bind-failed", message)
+        self.assertIn("child still running", message)
+        self.assertIn("Address already in use", message)
         self.assertIn("of 10.00s", message)
         self.assertIsNone(child.port)
 
