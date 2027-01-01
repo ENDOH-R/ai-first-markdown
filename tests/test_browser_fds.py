@@ -451,6 +451,30 @@ class StartupProtocolTests(unittest.TestCase):
         self.assertIn("self.server_address[1]", source)
         self.assertTrue(callable(server.main))
 
+    def test_bind_keeps_the_numeric_address_without_a_dns_lookup(self):
+        """macOS can stall `socket.getfqdn` after the TCP bind has succeeded."""
+        server = browser_module("server")
+        path = self.base / "bind.state"
+
+        def fake_bind(instance):
+            # Port 0 means the OS chooses the port during the real bind.
+            instance.server_address = (instance.server_address[0], 54321)
+
+        subject = server.Server.__new__(server.Server)
+        subject.state_path = str(path)
+        subject.server_address = ("127.0.0.1", 0)
+        with mock.patch.object(server.socketserver.TCPServer, "server_bind",
+                               autospec=True, side_effect=fake_bind) as bind:
+            with mock.patch("socket.getfqdn",
+                            side_effect=AssertionError("bind must not resolve DNS")):
+                subject.server_bind()
+        bind.assert_called_once_with(subject)
+        self.assertEqual(subject.server_name, "127.0.0.1")
+        self.assertEqual(subject.server_port, 54321)
+        state = json.loads(path.read_text(encoding="utf-8"))
+        self.assertEqual(state["stage"], "bound")
+        self.assertEqual(state["port"], 54321)
+
     def test_both_harnesses_take_the_port_from_the_server(self):
         checker = (BROWSER / "check_language.py").read_text(encoding="utf-8")
         runner = (BROWSER / "run_tests.py").read_text(encoding="utf-8")

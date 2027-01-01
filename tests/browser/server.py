@@ -12,6 +12,7 @@ import gzip
 import http.server
 import json
 import os
+import socketserver
 import sys
 import threading
 import time
@@ -176,12 +177,17 @@ class Server(http.server.ThreadingHTTPServer):
     def server_bind(self):
         write_state(self.state_path, "bind", port=self.server_address[1])
         try:
-            super().server_bind()
+            # HTTPServer.server_bind asks the resolver for the bound address's
+            # FQDN once the TCP bind has already succeeded. On macOS that lookup
+            # can stall for the resolver timeout, so bind directly and keep the
+            # numeric loopback address this harness actually needs.
+            socketserver.TCPServer.server_bind(self)
         except OSError as error:
             write_state(self.state_path, "bind-failed",
                         error=f"{type(error).__name__}: {error}")
             raise
-        write_state(self.state_path, "bound", port=self.server_address[1])
+        self.server_name, self.server_port = self.server_address[:2]
+        write_state(self.state_path, "bound", port=self.server_port)
 
     def server_activate(self):
         try:
