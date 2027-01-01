@@ -186,6 +186,102 @@ class DescriptorHygieneTests(unittest.TestCase):
             server.wait(timeout=5)
 
 
+class NavigationTriggerTests(unittest.TestCase):
+    """Back and reload must not run inside `Runtime.evaluate`.
+
+    The browser harness awaits every promise, so `history.back()` and
+    `location.reload()` tore down the JS context that the awaited reply still
+    needed; macOS Chrome answered `-32000 Inspected target navigated or
+    closed`. These tests pin the CDP calls that replace them, and the narrow
+    retry `visit` makes when a navigation races its read-only wait.
+    """
+
+    def setUp(self):
+        self.checker = browser_module("check_language")
+        self.session = "session-1"
+        self.url = "http://127.0.0.1:43210/project/?page=docs/使い方.md"
+        self.encoded = (
+            "http://127.0.0.1:43210/project/?page=docs/%E4%BD%BF%E3%81%84%E6%96%B9.md"
+        )
+
+    def browser(self, history=None):
+        """A Browser double that records each CDP call in order."""
+        browser = mock.Mock()
+        answers = {"Page.getNavigationHistory": history}
+
+        def call(method, params=None, session_id=None, **_kwargs):
+            return answers.get(method, {})
+
+        browser.call.side_effect = call
+        return browser
+
+    def history(self, index, *urls):
+        entries = [{"id": 10 + number, "url": url} for number, url in enumerate(urls)]
+        return {"currentIndex": index, "entries": entries}
+
+    def test_back_uses_the_previous_entry_id_once(self):
+        browser = self.browser(self.history(1, "about:blank", "http://127.0.0.1:43210/"))
+        self.checker.go_back(browser, self.session)
+        self.assertEqual(browser.call.call_args_list, [
+            mock.call("Page.getNavigationHistory", {}, self.session),
+            mock.call("Page.navigateToHistoryEntry", {"entryId": 10}, self.session),
+        ])
+        browser.evaluate.assert_not_called()
+        browser.navigate.assert_not_called()
+
+    def test_back_without_a_previous_entry_navigates_nothing(self):
+        browser = self.browser(self.history(0, "http://127.0.0.1:43210/"))
+        with self.assertRaises(self.checker.CDPError) as caught:
+            self.checker.go_back(browser, self.session)
+        self.assertIn("no previous entry", str(caught.exception))
+        self.assertEqual(browser.call.call_args_list, [
+            mock.call("Page.getNavigationHistory", {}, self.session),
+        ])
+        browser.evaluate.assert_not_called()
+
+    def test_reload_clears_the_stale_load_before_waiting_for_its_own(self):
+        browser = self.browser()
+        self.checker.reload_page(browser, self.session)
+        self.assertEqual(browser.call.call_args_list, [
+            mock.call("Page.reload", {}, self.session),
+        ])
+        self.assertEqual([name for name, *_ in browser.mock_calls],
+                         ["take_events", "call", "wait_event"])
+        browser.take_events.assert_called_once_with("Page.loadEventFired")
+        browser.wait_event.assert_called_once_with(
+            "Page.loadEventFired", mock.ANY, session_id=self.session)
+        browser.evaluate.assert_not_called()
+        browser.navigate.assert_not_called()
+
+    def test_visit_retries_only_the_read_only_wait_after_context_loss(self):
+        browser = self.browser(self.history(0, self.encoded))
+        lost = self.checker.CDPError(
+            'Runtime.evaluate: {"code": -32000, '
+            '"message": "Inspected target navigated or closed"}')
+        browser.evaluate.side_effect = [lost, "ready"]
+        self.assertEqual(self.checker.visit(browser, self.session, self.url), "ready")
+        self.assertEqual(browser.evaluate.call_count, 2)
+        browser.navigate.assert_called_once_with(self.session, self.url)
+        browser.call.assert_called_with("Page.getNavigationHistory", {}, self.session)
+
+    def test_visit_keeps_an_unexpected_cdp_error(self):
+        browser = self.browser(self.history(0, self.encoded))
+        browser.evaluate.side_effect = self.checker.CDPError("Runtime.evaluate: boom")
+        with self.assertRaises(self.checker.CDPError) as caught:
+            self.checker.visit(browser, self.session, self.url)
+        self.assertIn("boom", str(caught.exception))
+        self.assertEqual(browser.evaluate.call_count, 1)
+        browser.navigate.assert_called_once_with(self.session, self.url)
+
+    def test_visit_does_not_accept_another_document(self):
+        browser = self.browser(self.history(0, "http://127.0.0.1:43210/project/"))
+        browser.evaluate.return_value = "ready"
+        with self.assertRaises(self.checker.CDPError) as caught:
+            self.checker.visit(browser, self.session, self.url, timeout=0.1)
+        self.assertIn("expected " + self.url, str(caught.exception))
+        browser.navigate.assert_called_once_with(self.session, self.url)
+
+
 FAKE_CHILD = r"""
 import json
 import os

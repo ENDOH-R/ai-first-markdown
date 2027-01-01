@@ -32,6 +32,7 @@ import sys
 import time
 from pathlib import Path
 import tempfile
+from urllib.parse import unquote
 
 import server_control
 from cdp import Browser, CDPError
@@ -250,10 +251,93 @@ def wait_ready(server, diagnostics=None, timeout=15.0):
     return server_control.wait_ready(server, timeout=timeout, diagnostics=diagnostics)
 
 
-def visit(browser, session, url):
+# Chrome answers with this when the navigation a command started replaced the
+# JS context before a read-only evaluate got its reply.
+CONTEXT_LOST = "Inspected target navigated or closed"
+
+
+def navigation_entries(browser, session):
+    """Chrome's history entries and the index of the open one.
+
+    Both live in the browser, so reading them never disturbs the document.
+    """
+    history = browser.call("Page.getNavigationHistory", {}, session)
+    entries = history.get("entries") or []
+    index = history.get("currentIndex", 0)
+    if type(index) is not int or not 0 <= index < len(entries):
+        raise CDPError("Page.getNavigationHistory: no current entry")
+    return entries, index
+
+
+def current_url(browser, session):
+    entries, index = navigation_entries(browser, session)
+    return entries[index].get("url")
+
+
+def same_url(expected, actual):
+    """Whether Chrome stored `expected` as `actual`.
+
+    Chrome percent-encodes the Japanese file name in the query, so the two are
+    compared after decoding instead of byte for byte.
+    """
+    return actual is not None and unquote(actual) == unquote(expected)
+
+
+def visit(browser, session, url, timeout=40.0):
+    """Navigate and return the settled state of the document at `url`.
+
+    `Page.navigate` answers before the new document replaces the old one, so an
+    evaluate can still reach the old context: it then returns that document's
+    state, or Chrome reports -32000 because the context is being torn down.
+    WAIT_SETTLED is read-only, so it is repeated until the browser itself
+    reports `url`; every other CDP error, and a URL that never arrives within
+    `timeout`, is raised instead of being hidden.
+    """
     browser.take_events("Page.loadEventFired")
     browser.navigate(session, url)
-    return browser.evaluate(session, WAIT_SETTLED)
+    deadline = time.time() + timeout
+    while True:
+        try:
+            state = browser.evaluate(session, WAIT_SETTLED)
+        except CDPError as error:
+            if CONTEXT_LOST not in str(error) or time.time() >= deadline:
+                raise
+            time.sleep(0.05)
+            continue
+        actual = current_url(browser, session)
+        if same_url(url, actual):
+            return state
+        if time.time() >= deadline:
+            raise CDPError(f"navigate: expected {url}, got {actual}")
+        time.sleep(0.05)
+
+
+def go_back(browser, session):
+    """Return to the previous history entry without evaluating page JS.
+
+    `Runtime.evaluate` awaits its reply, so `history.back()` destroyed the
+    context that reply needed and Chrome answered -32000.
+    Page.navigateToHistoryEntry acts on the target instead.
+    """
+    entries, index = navigation_entries(browser, session)
+    if index == 0:
+        raise CDPError("history.back: no previous entry")
+    previous = entries[index - 1].get("id")
+    if previous is None:
+        raise CDPError("history.back: previous entry has no id")
+    browser.call("Page.navigateToHistoryEntry", {"entryId": previous}, session)
+
+
+def reload_page(browser, session, timeout=40.0):
+    """Reload through CDP and wait for the load the reload itself starts.
+
+    `location.reload()` inside `Runtime.evaluate` tore down the context that the
+    awaited reply still needed. The load event of the document already finished
+    is dropped first, so the wait cannot be satisfied by the old page.
+    """
+    browser.take_events("Page.loadEventFired")
+    browser.call("Page.reload", {}, session)
+    browser.wait_event("Page.loadEventFired", timeout, session_id=session)
 
 
 def snap(browser, session):
@@ -538,10 +622,10 @@ def check_japanese_document(browser, session, expected, base):
     record(label + ": 相対リンクを ?page= に変換", link == "./?page=docs/guide.md", link)
 
     visit(browser, session, ORIGIN + base + "?page=docs/guide.md")
-    browser.evaluate(session, "history.back(); true")
+    go_back(browser, session)
     record(label + ": 戻るで元の文書",
            wait_for_document(browser, session, JAPANESE_MARKER), "history.back")
-    browser.evaluate(session, "location.reload(); true")
+    reload_page(browser, session)
     record(label + ": 再読込で同じ文書",
            wait_for_document(browser, session, JAPANESE_MARKER), "reload")
 
