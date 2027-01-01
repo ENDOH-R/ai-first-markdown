@@ -1,6 +1,6 @@
 # AI1stMD
 
-[English](https://github.com/ENDOH-R/ai-first-markdown/blob/main/README.md) · [デモ](https://endoh-r.github.io/ai-first-markdown/) · [日本語版ZIP](https://github.com/ENDOH-R/ai-first-markdown/releases/download/v0.3.0/ai1stmd-0.3.0.zip) · [英語版ZIP](https://github.com/ENDOH-R/ai-first-markdown/releases/download/v0.3.0/ai1stmd-0.3.0-en.zip)
+[English](https://github.com/ENDOH-R/ai-first-markdown/blob/main/README.md) · [デモ](https://endoh-r.github.io/ai-first-markdown/) · [日本語版ZIP](https://github.com/ENDOH-R/ai-first-markdown/releases/download/v0.4.0/ai1stmd-0.4.0.zip) · [英語版ZIP](https://github.com/ENDOH-R/ai-first-markdown/releases/download/v0.4.0/ai1stmd-0.4.0-en.zip)
 
 ## Markdownを更新するだけで公開できる
 
@@ -58,4 +58,4 @@ Pagesの **Direct Upload** でプロジェクトを作成し、解凍した `sit
 
 ---
 
-[利用・開発ガイド](https://github.com/ENDOH-R/ai-first-markdown/blob/main/docs/guide.ja.md) で文書の追加、配信設定、ローカルでの確認、ビルド、テスト、ライセンスを紹介しています。セキュリティ報告は[セキュリティ方針](SECURITY.md)に従ってください。
+[利用・開発ガイド](https://github.com/ENDOH-R/ai-first-markdown/blob/main/docs/guide.ja.md) で文書の追加、Obsidian形式のリンクの設定、配信設定、ローカルでの確認、ビルド、テスト、ライセンスを紹介しています。セキュリティ報告は[セキュリティ方針](SECURITY.md)に従ってください。

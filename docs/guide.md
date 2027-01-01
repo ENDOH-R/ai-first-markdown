@@ -45,6 +45,20 @@ Open **Setup** from the list and search for “in small circles”. Open **Care*
 
 Replace “in small circles” with “in long even strokes” and upload just `docs/care.md`. Keep the heading text to preserve the shared URL. If the page is already open, reload it before searching for “long even strokes”. Follow the source link to check the updated Markdown.
 
+## Use Obsidian-style document links
+
+Starting with v0.4.0, you can keep Obsidian-style links when publishing your notes. The feature is off by default. To try it in the extracted ZIP, follow these steps.
+
+1. In `site/index.html`, change the opening `<html lang="en">` to `<html lang="en" data-wikilinks="true">`. Keep `lang="ja"` if you use the Japanese edition.
+2. Write `[[docs/guide|Read the guide]]` in `site/index.md` and reload the site. Select “Read the guide” to open `site/docs/guide.md`. The source view still shows the double brackets.
+3. To turn the feature off, remove the `data-wikilinks` attribute and reload.
+
+`[[docs/guide]]` and `[[docs/guide.md]]` open the same document. Without a label, the viewer displays the path inside the brackets. Ordinary Markdown links are relative to the current document. Double brackets always start at the root of your published `site/` folder, even on a nested page. Include the extension for a file at the root, as in `[[index.md]]`.
+
+Japanese paths work too. For example, `[[docs/操作手順|Read the instructions]]` opens `site/docs/操作手順.md`. Use a single `|` followed by a nonempty label. For filenames containing a period, write the full filename, as in `[[docs/v1.2.md]]`.
+
+The viewer never searches folders for a bare name like `[[guide]]`. Embeds such as `![[docs/guide]]`, heading fragments and external URLs are unsupported. Use standard Markdown links for headings and in `llms.txt`.
+
 ## Heading links and the in-page contents
 
 The viewer gives every heading a fixed id derived from its text. The `#` link beside a heading puts a shareable URL for that heading in the address bar. A URL with a fragment looks like `?page=docs/guide.md#h-add-a-page` and opens scrolled to that heading. In the Markdown itself you can write `[Add a page](#h-add-a-page)` or `[Start of the next document](./next.md#h-deployment-checklist)`. Everything after `#` stays out of the fetch target, and an unknown id is ignored so the article still shows. A link that names the document you already have — `./index.md` or `./guide.md` before a heading fragment — also stays inside that document and does not reload it.

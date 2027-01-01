@@ -9,6 +9,8 @@
 - [トップ](../index.md)
 - [外部サイト](https://example.com/)
 
+**Obsidian形式のリンクを試すには**、配布ZIPの `site/index.html` で `<html lang="ja">` に `data-wikilinks="true"` を追加します。この文書からもトップからも、[[docs/overview|概要]] は `site/docs/overview.md` を開きます。初期設定では二重の角括弧がそのまま表示されます。
+
 配備基点を越えるリンクは、リンクにせず文字として表示します: [基点外の文書](../../other.md)
 
 外部画像も読み込みません: ![外部画像](https://example.com/image.png)

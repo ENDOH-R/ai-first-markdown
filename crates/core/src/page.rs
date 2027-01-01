@@ -236,6 +236,10 @@ fn resolve_node(node: Node, current: &DocumentPath) -> Vec<Node> {
                 None => children,
             }
         }
+        // A wikilink already names a deployment-base document and holds its
+        // shell URL (Phase 6A); resolving it again against the open article
+        // would look for the file in the wrong folder.
+        Node::WikiLink { href, children } => vec![Node::WikiLink { href, children }],
         Node::Image { src, alt, title } => match resolve_image_src(&src, current) {
             Some(src) => vec![Node::Image { src, alt, title }],
             None => {
@@ -280,10 +284,8 @@ fn resolve_link_href(raw: &str, current: &DocumentPath) -> Option<String> {
         return fragment.map(|id| format!("#{id}"));
     }
     let path = resolve_relative_path(target, current)?;
-    // Generated references encode each segment, so the browser cannot re-encode
-    // a name differently from the file that is actually deployed.
     let encoded = if path.ends_with(".md") {
-        format!("./?page={}", encode_path(&path))
+        document_href(&path)
     } else {
         encode_path(&path)
     };
@@ -294,6 +296,14 @@ fn resolve_link_href(raw: &str, current: &DocumentPath) -> Option<String> {
         Some(id) => Some(format!("{encoded}#{id}")),
         None => Some(encoded),
     }
+}
+
+/// Shell URL for a validated document path.
+///
+/// Every segment is encoded, so the browser cannot re-encode a name
+/// differently from the file that is actually deployed.
+pub(crate) fn document_href(path: &str) -> String {
+    format!("./?page={}", encode_path(path))
 }
 
 fn resolve_image_src(raw: &str, current: &DocumentPath) -> Option<String> {

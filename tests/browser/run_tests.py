@@ -22,6 +22,51 @@ from check_language import DOCUMENTS_TARGETS, EXPECTED as LANGUAGE_EXPECTED
 TOC_LABELS = tuple(LANGUAGE_EXPECTED["ja"]["toc_items"])
 LONG_TABLE = 2
 
+# Phase 6A: one article that exercises accepted, refused and embedded
+# `[[…]]` references. It lives in `docs/deep/`, so a deployment-base target
+# (`docs/guide.md`) and a link relative to the article (`./sibling.md`) cannot
+# be confused with each other.
+WIKILINK_HUB = """# 参照の確認
+
+この文書はウィキリンクの確認用です。文書は `docs/deep/` にあり、参照のパスは配備基点から解決します。
+
+- [[docs/guide|使い方]]
+- [[docs/guide.md]]
+- [[docs/overview]]
+- [[docs/使い方]]
+- [[guide]]
+- [[../index.md]]
+- [[/index.md]]
+- [[https://example.com/x]]
+- [[docs/guide.md|]]
+- [[docs/guide|a|b]]
+- [[docs/guide.md#h-top]]
+- [[docs/flow.txt]]
+- [[docs/g uide.md]]
+- ![[docs/guide.md]]
+- `[[docs/guide.md]]`
+
+[階層内](./sibling.md) と [上位](../guide.md) は従来の相対リンクです。
+
+![構成図](../../assets/flow.svg)
+"""
+
+# The references the rules refuse, or that the viewer does not embed. Every
+# one of them has to appear in the article as the characters written.
+WIKILINK_AS_TEXT = (
+    "[[guide]]",
+    "[[../index.md]]",
+    "[[/index.md]]",
+    "[[https://example.com/x]]",
+    "[[docs/guide.md|]]",
+    "[[docs/guide|a|b]]",
+    "[[docs/guide.md#h-top]]",
+    "[[docs/flow.txt]]",
+    "[[docs/g uide.md]]",
+    "![[docs/guide.md]]",
+    "[[docs/guide.md]]",
+)
+
 HERE = Path(__file__).resolve().parent
 workspace = tempfile.TemporaryDirectory()
 BASE = workspace.name
@@ -1511,6 +1556,88 @@ def check_broken_image(session, browser):
         browser.call("Emulation.clearDeviceMetricsOverride", {}, session)
 
 
+def check_wikilinks(session, browser, site):
+    """Phase 6A: `data-wikilinks="true"` is the only switch.
+
+    The verified deployment has no such attribute, so the same article keeps
+    every reference as text there. A test copy that opts in turns a strict
+    deployment-base path into a shell link, keeps the rest as written and asks
+    the server for nothing beyond the article itself.
+    """
+    base = "/wikilinks/"
+    published = read(os.path.join(site, "index.html"))
+    record("ウィキリンク: 公開シェルは既定OFF",
+           "data-wikilinks" not in published)
+    opted_in = Path(ROOT) / "wikilinks"
+    record("ウィキリンク: 配備のコピーを明示ONで試す",
+           (opted_in / "viewer/ai1stmd_bg.wasm").is_file() and
+           'data-wikilinks="true"' in
+           (opted_in / "index.html").read_text(encoding="utf-8"),
+           sorted(path.name for path in opted_in.iterdir()))
+
+    # --- the published deployment keeps the text ------------------------
+    reset_log()
+    state = navigate(session, browser, page_url("/", "docs/deep/hub.md"))
+    off = snapshot(session, browser)
+    record("ウィキリンク 既定OFF: 参照は文字のまま",
+           state == "ready" and
+           all(token in off["articleText"] for token in WIKILINK_AS_TEXT) and
+           "[[docs/guide|使い方]]" in off["articleText"], state)
+    record("ウィキリンク 既定OFF: 文書リンクを作らない",
+           [link["text"] for link in body_links(off)] == ["階層内", "上位"],
+           body_links(off))
+    record("ウィキリンク 既定OFF: 原文一致", off["sourceText"] == WIKILINK_HUB,
+           f"{len(off['sourceText'])} vs {len(WIKILINK_HUB)}")
+
+    # --- the test copy that opts in -------------------------------------
+    reset_log()
+    state = navigate(session, browser, page_url(base, "docs/deep/hub.md"))
+    snap = snapshot(session, browser)
+    links = body_links(snap)
+    record("ウィキリンク: ready", state == "ready", state)
+    record("ウィキリンク: 原文一致", snap["sourceText"] == WIKILINK_HUB,
+           f"{len(snap['sourceText'])} vs {len(WIKILINK_HUB)}")
+    record("ウィキリンク: 採用した参照だけリンク",
+           [link["text"] for link in links] ==
+           ["使い方", "docs/guide.md", "docs/overview", "docs/使い方", "階層内", "上位"],
+           links)
+    record("ウィキリンク: 配備基点からの文書パス",
+           [link["attr"] for link in links[:4]] ==
+           ["./?page=docs/guide.md", "./?page=docs/guide.md",
+            "./?page=docs/overview.md",
+            "./?page=docs/%E4%BD%BF%E3%81%84%E6%96%B9.md"],
+           [link["attr"] for link in links])
+    record("ウィキリンク: 通常リンクは記事からの相対のまま",
+           [link["attr"] for link in links[4:]] ==
+           ["./?page=docs/deep/sibling.md", "./?page=docs/guide.md"],
+           [link["attr"] for link in links])
+    record("ウィキリンク: 拒否と埋め込みは文字のまま",
+           all(token in snap["articleText"] for token in WIKILINK_AS_TEXT),
+           [token for token in WIKILINK_AS_TEXT if token not in snap["articleText"]])
+    record("ウィキリンク: 埋め込みは画像にしない",
+           [image["resolved"] for image in snap["images"]] ==
+           [ORIGIN + base + "assets/flow.svg"], snap["images"])
+    # The only embed in the fixture is `![[docs/guide.md]]`; it stays text, so
+    # nothing is fetched for it. The refused `[[docs/flow.txt]]` asks for no
+    # file either. The article itself is the one request.
+    record("ウィキリンク: 追加の通信なし",
+           md_requests() == ["GET " + base + "docs/deep/hub.md"] and
+           request_count(base + "docs/guide.md") == 0 and
+           request_count(base + "docs/flow.txt") == 0, log_lines())
+
+    # --- a base-relative alias link from a nested article ----------------
+    reset_log()
+    clicked = click_text(session, browser, "使い方")
+    target = ORIGIN + base + "?page=docs/guide.md"
+    moved = wait_location(session, browser, target)
+    after = snapshot(session, browser)
+    record("ウィキリンク: 別名リンクで文書移動",
+           clicked and moved and after["title"] == "利用ガイド" and
+           "相対リンク" in after["articleText"], after["href"])
+    record("ウィキリンク: 移動は1回の取得",
+           md_requests() == ["GET " + base + "docs/guide.md"], md_requests())
+
+
 SEARCH_TYPE = """
 (() => {
   const input = document.querySelector("#documents search input");
@@ -1979,6 +2106,26 @@ def main():
         "- [危険な見出し](docs/html.md)\n",
         encoding="utf-8")
 
+    # Phase 6A: `--site` is the archive that `scripts/package.py --browser`
+    # already unpacked and verified, so one copy of it is the test deployment;
+    # that copy alone opts in through the shell attribute. The verified site is
+    # never edited, so "off unless the shell says true" is a fact about the
+    # distribution and not about the fixture.
+    wikilinks = Path(ROOT) / "wikilinks"
+    shutil.copytree(site, wikilinks)
+    shell = wikilinks / "index.html"
+    markup = shell.read_text(encoding="utf-8")
+    if markup.count("<html ") != 1:
+        raise SystemExit("wikilinks fixture: unexpected shell markup")
+    shell.write_text(
+        markup.replace("<html ", '<html data-wikilinks="true" ', 1), encoding="utf-8")
+    for root in (Path(ROOT), wikilinks):
+        deep = root / "docs" / "deep"
+        deep.mkdir(parents=True, exist_ok=True)
+        (deep / "hub.md").write_text(WIKILINK_HUB, encoding="utf-8")
+        (deep / "sibling.md").write_text(
+            "# 同階層\n\n同じ階層の文書です。\n", encoding="utf-8")
+
     def run_checks(browser):
         """Every check, so main() can guard Chrome and the server around it.
 
@@ -2076,6 +2223,7 @@ def main():
         browser.call("Emulation.clearDeviceMetricsOverride", {}, session)
         check_index_cases(session, browser)
         check_index_delay(session, browser)
+        check_wikilinks(session, browser, site)
         check_search(session, browser)
         check_search_failures(session, browser)
         check_search_markup(session, browser)

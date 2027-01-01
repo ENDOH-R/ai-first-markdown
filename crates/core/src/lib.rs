@@ -12,6 +12,7 @@ mod page;
 mod search;
 mod segment;
 mod url;
+mod wikilink;
 
 pub use anchors::{
     anchor_slug, is_anchor_id, table_of_contents, HeadingAnchors, TocEntry, ANCHOR_PREFIX,
@@ -31,7 +32,7 @@ pub use search::{
 pub use url::{sanitize_url, UrlContext};
 
 use pulldown_cmark::{
-    Alignment as CmAlignment, CodeBlockKind, Event, Options, Parser, Tag, TagEnd,
+    Alignment as CmAlignment, CodeBlockKind, Event, LinkType, Options, Parser, Tag, TagEnd,
 };
 use std::fmt;
 
@@ -156,8 +157,31 @@ pub enum Node {
         alt: String,
         title: Option<String>,
     },
+    /// A `[[…]]` reference to another document (Phase 6A).
+    ///
+    /// `href` already is the shell URL (`./?page=docs/guide.md`): a wikilink
+    /// names a document below the deployment base, so it does not depend on
+    /// the folder of the article that holds it. The text is plain, so no
+    /// element can be nested inside the link.
+    WikiLink {
+        href: String,
+        children: Vec<Node>,
+    },
     SoftBreak,
     HardBreak,
+}
+
+/// Markdown extensions a page can opt into.
+///
+/// Every flag is off by default, so [`parse_markdown`] keeps the interpretation
+/// of the published documents unchanged.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ParseOptions {
+    /// Turns `[[docs/guide.md]]` into a link to that document (Phase 6A).
+    ///
+    /// Only the `data-wikilinks="true"` shell attribute enables this; the
+    /// written text stays text for every reference the rules refuse.
+    pub wikilinks: bool,
 }
 
 /// Parses CommonMark + GFM tables, task lists and strikethrough into [`Node`]s.
@@ -165,17 +189,30 @@ pub enum Node {
 /// Fails with [`ParseError::TooDeep`] when nesting exceeds
 /// [`MAX_NESTING_DEPTH`] before the tree is built.
 pub fn parse_markdown(markdown: &str) -> Result<Vec<Node>, ParseError> {
-    let mut options = Options::empty();
-    options.insert(Options::ENABLE_TABLES);
-    options.insert(Options::ENABLE_TASKLISTS);
-    options.insert(Options::ENABLE_STRIKETHROUGH);
+    parse_markdown_with(markdown, ParseOptions::default())
+}
+
+/// Parses Markdown with the extensions the page chose to enable.
+///
+/// [`ParseOptions::default`] parses exactly like [`parse_markdown`].
+pub fn parse_markdown_with(markdown: &str, options: ParseOptions) -> Result<Vec<Node>, ParseError> {
+    let mut cmark = Options::empty();
+    cmark.insert(Options::ENABLE_TABLES);
+    cmark.insert(Options::ENABLE_TASKLISTS);
+    cmark.insert(Options::ENABLE_STRIKETHROUGH);
+    if options.wikilinks {
+        cmark.insert(Options::ENABLE_WIKILINKS);
+    }
 
     let mut root: Vec<Node> = Vec::new();
     let mut stack: Vec<Frame> = Vec::new();
     let mut depth = 0usize;
     let mut anchors = anchors::HeadingAnchors::new();
 
-    for event in Parser::new_ext(markdown, options) {
+    // Offsets are needed only to keep a refused `[[…]]` exactly as written;
+    // the slice for a start tag is bounded by the parser, and `get` keeps a
+    // future change from turning an unexpected range into a panic.
+    for (event, range) in Parser::new_ext(markdown, cmark).into_offset_iter() {
         match event {
             Event::Start(tag) => {
                 depth += 1;
@@ -184,7 +221,7 @@ pub fn parse_markdown(markdown: &str) -> Result<Vec<Node>, ParseError> {
                         limit: MAX_NESTING_DEPTH,
                     });
                 }
-                start_tag(tag, &mut stack);
+                start_tag(tag, markdown.get(range).unwrap_or(""), &mut stack);
             }
             Event::End(tag) => {
                 depth = depth.saturating_sub(1);
@@ -234,6 +271,14 @@ enum ElemKind {
         src: String,
         title: Option<String>,
     },
+    /// An accepted `[[…]]`. `source` is kept so an alias that only carries
+    /// markup still falls back to the written reference.
+    WikiLink {
+        href: String,
+        source: String,
+    },
+    /// A `[[…]]` kept as the text the author wrote, children dropped.
+    WikiLiteral(String),
     /// Children are spliced into the parent (invalid link or image).
     Splice,
 }
@@ -287,7 +332,9 @@ fn push_node(root: &mut Vec<Node>, stack: &mut [Frame], node: Node) {
     }
 }
 
-fn start_tag(tag: Tag<'_>, stack: &mut Vec<Frame>) {
+/// Starts an element. `source` is the document slice the parser matched, used
+/// only to recognise `[[…]]` references and to keep them verbatim.
+fn start_tag(tag: Tag<'_>, source: &str, stack: &mut Vec<Frame>) {
     match tag {
         Tag::Paragraph => push_elem(stack, ElemKind::Paragraph),
         Tag::Heading { level, .. } => push_elem(stack, ElemKind::Heading(level as u8)),
@@ -327,28 +374,55 @@ fn start_tag(tag: Tag<'_>, stack: &mut Vec<Frame>) {
         Tag::Strong => push_elem(stack, ElemKind::Strong),
         Tag::Strikethrough => push_elem(stack, ElemKind::Strikethrough),
         Tag::Link {
-            dest_url, title, ..
-        } => match sanitize_url(&dest_url, UrlContext::Link) {
-            Some(href) => push_elem(
-                stack,
-                ElemKind::Link {
-                    href,
-                    title: non_empty(title.into_string()),
-                },
-            ),
-            None => push_elem(stack, ElemKind::Splice),
+            link_type,
+            dest_url,
+            title,
+            ..
+        } => match link_type {
+            // A wikilink target is a document below the deployment base, not a
+            // URL, so it is checked by its own rules instead of `sanitize_url`.
+            LinkType::WikiLink { .. } => match wikilink::href(source) {
+                Some(href) => push_elem(
+                    stack,
+                    ElemKind::WikiLink {
+                        href,
+                        source: source.to_string(),
+                    },
+                ),
+                None => push_elem(stack, ElemKind::WikiLiteral(source.to_string())),
+            },
+            _ => match sanitize_url(&dest_url, UrlContext::Link) {
+                Some(href) => push_elem(
+                    stack,
+                    ElemKind::Link {
+                        href,
+                        title: non_empty(title.into_string()),
+                    },
+                ),
+                None => push_elem(stack, ElemKind::Splice),
+            },
         },
         Tag::Image {
-            dest_url, title, ..
-        } => match sanitize_url(&dest_url, UrlContext::Image) {
-            Some(src) => push_elem(
-                stack,
-                ElemKind::Image {
-                    src,
-                    title: non_empty(title.into_string()),
-                },
-            ),
-            None => push_elem(stack, ElemKind::Splice),
+            link_type,
+            dest_url,
+            title,
+            ..
+        } => match link_type {
+            // `![[…]]` is an embed, which the viewer does not offer: the
+            // reference stays exactly as written, without an image element.
+            LinkType::WikiLink { .. } => {
+                push_elem(stack, ElemKind::WikiLiteral(source.to_string()))
+            }
+            _ => match sanitize_url(&dest_url, UrlContext::Image) {
+                Some(src) => push_elem(
+                    stack,
+                    ElemKind::Image {
+                        src,
+                        title: non_empty(title.into_string()),
+                    },
+                ),
+                None => push_elem(stack, ElemKind::Splice),
+            },
         },
         _ => {}
     }
@@ -391,6 +465,8 @@ fn end_tag(
                 title,
                 children,
             },
+            ElemKind::WikiLink { href, source } => wikilink_node(href, source, children),
+            ElemKind::WikiLiteral(source) => Node::Text(source),
             _ => Node::Paragraph(children),
         }),
         TagEnd::Image => close_image(root, stack),
@@ -445,6 +521,22 @@ where
     }
 }
 
+/// Builds an accepted wikilink.
+///
+/// The label is plain text, so the link can never contain a nested link,
+/// image or emphasis; without an alias the label is the path as written. An
+/// alias that carries no visible text falls back to the whole reference.
+fn wikilink_node(href: String, source: String, children: Vec<Node>) -> Node {
+    let label = plain_text(&children);
+    if label.trim().is_empty() {
+        return Node::Text(source);
+    }
+    Node::WikiLink {
+        href,
+        children: vec![Node::Text(label)],
+    }
+}
+
 fn close_image(root: &mut Vec<Node>, stack: &mut Vec<Frame>) {
     if let Some(Frame::Elem { kind, children }) = stack.pop() {
         match kind {
@@ -452,6 +544,9 @@ fn close_image(root: &mut Vec<Node>, stack: &mut Vec<Frame>) {
                 let alt = plain_text(&children);
                 push_node(root, stack, Node::Image { src, alt, title });
             }
+            // An embed is not offered, so its reference stays the written
+            // characters instead of becoming an element or alternative text.
+            ElemKind::WikiLiteral(source) => push_node(root, stack, Node::Text(source)),
             _ => {
                 // Rejected image: keep only plain alternative text. Nested
                 // images and formatting must not survive as renderable nodes.
@@ -574,7 +669,8 @@ fn append_plain(nodes: &[Node], out: &mut String) {
             | Node::Emphasis(children)
             | Node::Strong(children)
             | Node::Strikethrough(children)
-            | Node::Link { children, .. } => append_plain(children, out),
+            | Node::Link { children, .. }
+            | Node::WikiLink { children, .. } => append_plain(children, out),
             Node::Image { alt, .. } => out.push_str(alt),
             Node::List { items, .. } => {
                 for item in items {

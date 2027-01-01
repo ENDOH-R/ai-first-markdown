@@ -8,9 +8,9 @@ mod i18n;
 mod search;
 
 use ai1stmd_core::{
-    decode_markdown, document_index_report, is_anchor_id, page_from_search, parse_markdown,
+    decode_markdown, document_index_report, is_anchor_id, page_from_search, parse_markdown_with,
     resolve_links, table_of_contents, Alignment, DocumentEntry, DocumentIndex, DocumentPath, Node,
-    MAX_INDEX_BYTES, MAX_WIRE_BYTES,
+    ParseOptions, MAX_INDEX_BYTES, MAX_WIRE_BYTES,
 };
 use i18n::{language_from_attr, strings, Strings};
 use search::Search;
@@ -42,9 +42,13 @@ pub async fn run() -> Result<(), JsValue> {
     let raw_button = element(&document, "raw")?;
     let raw_link = element(&document, "raw-link")?;
 
-    let lang_attr = document
-        .document_element()
-        .and_then(|root| root.get_attribute("lang"));
+    let html = document.document_element();
+    let lang_attr = html.as_ref().and_then(|root| root.get_attribute("lang"));
+    // Phase 6A: the shell opts into `[[…]]` references explicitly. A document
+    // on its own cannot turn them on.
+    let wiki_attr = html
+        .as_ref()
+        .and_then(|root| root.get_attribute("data-wikilinks"));
     let text = strings(language_from_attr(lang_attr.as_deref()));
     init_theme(&window, &document, text);
 
@@ -96,7 +100,10 @@ pub async fn run() -> Result<(), JsValue> {
         }
     };
 
-    let mut nodes = match parse_markdown(&markdown) {
+    let parse_options = ParseOptions {
+        wikilinks: wikilinks_enabled(wiki_attr.as_deref()),
+    };
+    let mut nodes = match parse_markdown_with(&markdown, parse_options) {
         Ok(nodes) => nodes,
         Err(error) => {
             show_error(&document, &article, &error_box, &text.parse_error(&error));
@@ -1011,6 +1018,14 @@ fn base_path(window: &Window) -> String {
     base_path_from_pathname(&window.location().pathname().unwrap_or_default())
 }
 
+/// Whether the shell attribute enables `[[…]]` references.
+///
+/// Only the exact value `true` counts, so a stray or empty attribute on a
+/// published page keeps the standard Markdown interpretation.
+fn wikilinks_enabled(value: Option<&str>) -> bool {
+    value == Some("true")
+}
+
 fn base_path_from_pathname(pathname: &str) -> String {
     if pathname.is_empty() {
         return "/".to_string();
@@ -1537,6 +1552,14 @@ fn render_node(document: &Document, parent: &Element, node: &Node, text: &'stati
             render_nodes(document, &element, children, text);
             append(parent, &element);
         }
+        Node::WikiLink { href, children } => {
+            // A wikilink always names a document of this deployment, so it
+            // needs neither `rel` nor a scheme check.
+            let element = create(document, "a");
+            let _ = element.set_attribute("href", href);
+            render_nodes(document, &element, children, text);
+            append(parent, &element);
+        }
         Node::Image { src, alt, title } => {
             let element = create(document, "img");
             let _ = element.set_attribute("src", src);
@@ -1633,7 +1656,8 @@ fn append_text(nodes: &[Node], out: &mut String) {
             | Node::Emphasis(children)
             | Node::Strong(children)
             | Node::Strikethrough(children)
-            | Node::Link { children, .. } => append_text(children, out),
+            | Node::Link { children, .. }
+            | Node::WikiLink { children, .. } => append_text(children, out),
             Node::Image { alt, .. } => out.push_str(alt),
             Node::List { items, .. } => {
                 for item in items {
@@ -1690,6 +1714,21 @@ mod tests {
             assert!(!chunk_exceeds_limit(1, limit - 1, limit));
             assert!(chunk_exceeds_limit(1, limit, limit));
             assert!(chunk_exceeds_limit(1, usize::MAX, limit));
+        }
+    }
+
+    #[test]
+    fn wikilinks_need_the_exact_shell_attribute() {
+        assert!(wikilinks_enabled(Some("true")));
+        for value in [
+            None,
+            Some(""),
+            Some("TRUE"),
+            Some("True"),
+            Some("1"),
+            Some("on"),
+        ] {
+            assert!(!wikilinks_enabled(value), "{value:?}");
         }
     }
 
@@ -1795,6 +1834,8 @@ mod tests {
 
     #[test]
     fn local_links_are_resolved_for_the_document() {
+        use ai1stmd_core::parse_markdown;
+
         let current = DocumentPath::parse("docs/guide.md").unwrap();
         let mut nodes = parse_markdown("[next](./next.md) ![fig](../assets/flow.svg)").unwrap();
         resolve_links(&mut nodes, &current);
