@@ -1,6 +1,6 @@
 # AI1stMD
 
-[English](README.md) · [デモ](https://endoh-r.github.io/ai-first-markdown/) · [日本語版ZIP](https://github.com/ENDOH-R/ai-first-markdown/releases/download/v0.1.1/ai1stmd-0.1.1.zip) · [英語版ZIP](https://github.com/ENDOH-R/ai-first-markdown/releases/download/v0.1.1/ai1stmd-0.1.1-en.zip)
+[English](https://github.com/ENDOH-R/ai-first-markdown/blob/main/README.md) · [デモ](https://endoh-r.github.io/ai-first-markdown/) · [日本語版ZIP](https://github.com/ENDOH-R/ai-first-markdown/releases/download/v0.2.0/ai1stmd-0.2.0.zip) · [英語版ZIP](https://github.com/ENDOH-R/ai-first-markdown/releases/download/v0.2.0/ai1stmd-0.2.0-en.zip)
 
 ## Markdownを更新するだけで公開できる
 
@@ -12,7 +12,7 @@ AIも同じMarkdownを直接取得できます。人が読むページとAIが�
 
 [表示例](https://endoh-r.github.io/ai-first-markdown/?page=docs/guide.md) · [同じ文書のMarkdown原文](https://endoh-r.github.io/ai-first-markdown/docs/guide.md)
 
-[![Markdownの整形表示を確認できる日本語デモを開く](docs/viewer.png)](https://endoh-r.github.io/ai-first-markdown/)
+[![Markdownの整形表示を確認できる日本語デモを開く](https://raw.githubusercontent.com/ENDOH-R/ai-first-markdown/main/docs/viewer.png)](https://endoh-r.github.io/ai-first-markdown/)
 
 ## ファイルの配置
 
@@ -29,6 +29,10 @@ ZIPを解凍し、`site/index.md` を自分の文章に書き換えます。**`s
 ├── viewer/        ビルド済みビューア
 └── _headers       MIMEとセキュリティヘッダーの設定
 ```
+
+`llms.txt` の `## Documents` 節に原文のリンクを並べると、ビューアの画面にも同じ順序の文書一覧が出ます。一覧に載せていない文書も `?page=` や本文のリンクから開け、一覧がない場合や壊れている場合も本文の表示は変わりません。
+
+各見出しには、ビューアが本文から作る固定のIDが付き、見出しの脇のリンクから共有できます。レベル2・3の見出しはページ内の目次にも並び、選ぶとその位置へ移動します。共有URLは `…?page=docs/guide.md#h-x76f8-x5bfe-x30ea-x30f3-x30af` のように文書と見出しを組み合わせた形で、開いたときに該当の見出しへ移動します。IDは見出しの文字列から作るため、見出しを改名したり前に別の見出しを足したりすると、以前の共有URLは別の場所を指します（[利用ガイド](https://github.com/ENDOH-R/ai-first-markdown/blob/main/docs/guide.ja.md)参照）。
 
 ### 一般的なホスティング
 
@@ -48,7 +52,7 @@ Pagesの **Direct Upload** でプロジェクトを作成し、解凍した `sit
 2. **文書が増えても更新が手軽。** 100ページのうち1ページの誤字を直す場合も、差し替えるのはその1ファイルだけです。
 3. **AIに必要な文書を案内できる。** [llms.txt](https://endoh-r.github.io/ai-first-markdown/llms.txt) に用途別のリンクをまとめれば、対応するツールは必要な原文を直接取得できます。
 4. **公開先を選びやすい。** 普段使っているWebサーバーの一角で始められます。移転するときも同じフォルダ構成を使えます。
-5. **書いた文書を長く活用できる。** 本文は通常のMarkdownです。将来ビューアに検索や目次を追加する場合も、別のツールで編集する場合も、今ある原稿を活かせます。
+5. **書いた文書を長く活用できる。** 本文は通常のMarkdownです。目次と見出しの共有はビューア側の機能として付いており、将来検索を追加する場合も、別のツールで編集する場合も、今ある原稿を活かせます。
 
 ---
 

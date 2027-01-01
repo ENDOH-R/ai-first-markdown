@@ -1,5 +1,5 @@
 use ai1stmd_core::{
-    page_from_search, parse_markdown, resolve_links, DocumentPath, Node, PageError,
+    is_anchor_id, page_from_search, parse_markdown, resolve_links, DocumentPath, Node, PageError,
 };
 
 fn parse_path(raw: &str) -> Result<DocumentPath, PageError> {
@@ -16,6 +16,13 @@ fn accepts_simple_and_nested_documents() {
         "a..b.md",
         "0.md",
         "_draft.md",
+        "使い方.md",
+        "docs/使い方.md",
+        "ガイド/概要.md",
+        "コーヒー.md",
+        "漢字とひらがなとカタカナ.md",
+        "_下書き.md",
+        "2章.md",
     ] {
         let path = parse_path(raw).unwrap_or_else(|error| panic!("{raw}: {error}"));
         assert_eq!(path.as_str(), raw);
@@ -41,9 +48,17 @@ fn rejects_invalid_document_paths() {
         ("docs/a#b.md", PageError::InvalidSegment),
         ("docs\\guide.md", PageError::Backslash),
         ("docs/a\tb.md", PageError::ControlCharacter),
-        ("日本.md", PageError::NonAscii),
-        ("docs/%FF.md", PageError::NonAscii),
-        ("docs/%C2%80.md", PageError::NonAscii),
+        ("docs/%FF.md", PageError::InvalidUtf8),
+        ("docs/%E4%BD.md", PageError::InvalidUtf8),
+        ("docs/%C2%80.md", PageError::ControlCharacter),
+        ("docs/😀.md", PageError::InvalidSegment),
+        ("docs/・.md", PageError::InvalidSegment),
+        ("docs/か\u{3099}.md", PageError::InvalidSegment),
+        ("docs/日本語 名前.md", PageError::InvalidSegment),
+        ("docs/％.md", PageError::InvalidSegment),
+        ("docs/%E3%80%80.md", PageError::InvalidSegment),
+        ("docs/%E2%80%8B.md", PageError::InvalidSegment),
+        ("docs/привет.md", PageError::InvalidSegment),
         ("docs/a%2Fb.md", PageError::EncodedSeparator),
         ("docs/a%5Cb.md", PageError::EncodedSeparator),
         ("docs/%2e%2e/x.md", PageError::DotSegment),
@@ -54,6 +69,159 @@ fn rejects_invalid_document_paths() {
     for (raw, expected) in cases {
         assert_eq!(parse_path(raw), Err(expected), "case {raw:?}");
     }
+}
+
+#[test]
+fn japanese_values_decode_and_reencode_per_segment() {
+    let encoded = "docs/%E4%BD%BF%E3%81%84%E6%96%B9.md";
+    let path = parse_path(encoded).expect("encoded Japanese name");
+    assert_eq!(path.as_str(), "docs/使い方.md");
+    assert_eq!(path.to_url(), encoded);
+    assert_eq!(
+        parse_path("docs/使い方.md").unwrap().as_str(),
+        "docs/使い方.md"
+    );
+    assert_eq!(
+        page_from_search("?page=docs/使い方.md&x=1")
+            .unwrap()
+            .as_str(),
+        "docs/使い方.md"
+    );
+    assert_eq!(
+        page_from_search("?%70age=docs/%E4%BD%BF%E3%81%84%E6%96%B9.md")
+            .unwrap()
+            .to_url(),
+        encoded
+    );
+}
+
+#[test]
+fn generated_links_encode_japanese_names() {
+    let nodes = resolved(
+        "[次](./使い方.md) ![図](../assets/図.svg)",
+        "docs/ガイド.md",
+    );
+    let paragraph = paragraph(&nodes);
+    let hrefs: Vec<&str> = paragraph
+        .iter()
+        .filter_map(|node| match node {
+            Node::Link { href, .. } => Some(href.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(hrefs, vec!["./?page=docs/%E4%BD%BF%E3%81%84%E6%96%B9.md"]);
+    let images: Vec<&str> = paragraph
+        .iter()
+        .filter_map(|node| match node {
+            Node::Image { src, .. } => Some(src.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(images, vec!["assets/%E5%9B%B3.svg"]);
+    assert_eq!(
+        parse_path("docs/使い方.md").unwrap().to_url(),
+        "docs/%E4%BD%BF%E3%81%84%E6%96%B9.md"
+    );
+}
+
+#[test]
+fn japanese_parent_references_inside_the_base_stay_links() {
+    let nodes = resolved("[上](../使い方.md)", "docs/ガイド.md");
+    assert_eq!(
+        link_href(&nodes).as_deref(),
+        Some("./?page=%E4%BD%BF%E3%81%84%E6%96%B9.md")
+    );
+}
+
+#[test]
+fn japanese_references_must_stay_inside_the_base() {
+    for markdown in ["[外](../../使い方.md)", "![外](../../画像.png)"] {
+        let nodes = resolved(markdown, "docs/ガイド.md");
+        assert!(
+            paragraph(&nodes)
+                .iter()
+                .all(|node| !matches!(node, Node::Link { .. } | Node::Image { .. })),
+            "unexpected link or image for {markdown}"
+        );
+    }
+}
+
+#[test]
+fn rejects_japanese_references_outside_the_rules() {
+    // The same character rules apply to body references, so a Japanese name is
+    // accepted only when it would also be accepted in the `page` value.
+    for markdown in [
+        "[space](./日本語 名前.md)",
+        "[combining](./か\u{3099}.md)",
+        "[encoded separator](./日本語%2Fメモ.md)",
+        "[invalid utf8](./%FF.md)",
+        "![invalid utf8](./図%FF.png)",
+        "![combining](./か\u{3099}.png)",
+    ] {
+        let nodes = resolved(markdown, "docs/guide.md");
+        let paragraph = paragraph(&nodes);
+        assert!(
+            paragraph
+                .iter()
+                .all(|node| !matches!(node, Node::Link { .. } | Node::Image { .. })),
+            "unexpected link or image for {markdown}: {paragraph:?}"
+        );
+    }
+    // A name is never normalized, so the decomposed spelling stays a different
+    // file and is rejected instead of being rewritten to the composed one.
+    assert_eq!(
+        parse_path("docs/か\u{3099}.md"),
+        Err(PageError::InvalidSegment)
+    );
+}
+
+fn expected_error(token: &str) -> PageError {
+    match token {
+        "empty-value" => PageError::EmptyValue,
+        "empty-segment" => PageError::EmptySegment,
+        "dot-segment" => PageError::DotSegment,
+        "invalid-segment" => PageError::InvalidSegment,
+        "not-markdown" => PageError::NotMarkdown,
+        "invalid-percent" => PageError::InvalidPercent,
+        "encoded-separator" => PageError::EncodedSeparator,
+        "encoded-residual-percent" => PageError::EncodedResidualPercent,
+        "backslash" => PageError::Backslash,
+        "control-character" => PageError::ControlCharacter,
+        "invalid-utf8" => PageError::InvalidUtf8,
+        other => panic!("unknown reason token {other:?}"),
+    }
+}
+
+#[test]
+fn shared_page_cases_match_the_distribution_checker() {
+    // scripts/package.py checks the same file, so the shell checker and the
+    // viewer cannot drift. Phase 4B extends this file with Japanese filenames.
+    let cases = include_str!("../../../tests/page_cases.txt");
+    let mut checked = 0;
+    for (number, line) in cases.lines().enumerate() {
+        if line.trim().is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let fields: Vec<&str> = line.split('\t').collect();
+        assert_eq!(fields.len(), 3, "line {}: {line:?}", number + 1);
+        let (verdict, value, expected) = (fields[0], fields[1], fields[2]);
+        match verdict {
+            "allow" => {
+                let path = parse_path(value)
+                    .unwrap_or_else(|error| panic!("line {}: {value:?}: {error}", number + 1));
+                assert_eq!(path.as_str(), expected, "line {}: {value:?}", number + 1);
+            }
+            "deny" => assert_eq!(
+                parse_path(value),
+                Err(expected_error(expected)),
+                "line {}: {value:?}",
+                number + 1
+            ),
+            other => panic!("line {}: unknown verdict {other:?}", number + 1),
+        }
+        checked += 1;
+    }
+    assert!(checked >= 30, "only {checked} shared cases");
 }
 
 #[test]
@@ -139,6 +307,70 @@ fn resolves_local_links_against_the_document_directory() {
             .any(|node| matches!(node, Node::Text(text) if text == "top")),
         _ => false,
     });
+}
+
+#[test]
+fn heading_fragments_stay_fragments() {
+    let nodes = resolved("[same](#h-notes)", "docs/guide.md");
+    assert_eq!(link_href(&nodes).as_deref(), Some("#h-notes"));
+
+    let nodes = resolved("[next](./next.md#h-notes)", "docs/guide.md");
+    assert_eq!(
+        link_href(&nodes).as_deref(),
+        Some("./?page=docs/next.md#h-notes")
+    );
+
+    let nodes = resolved("[up](../index.md#h-top)", "docs/guide.md");
+    assert_eq!(link_href(&nodes).as_deref(), Some("./?page=index.md#h-top"));
+
+    let nodes = resolved("[jp](#h-x4ed5-x7d44-x307f)", "index.md");
+    assert_eq!(link_href(&nodes).as_deref(), Some("#h-x4ed5-x7d44-x307f"));
+    // Japanese names keep working when a heading link names their document.
+    let nodes = resolved("[jp](使い方.md#h-notes)", "index.md");
+    assert_eq!(
+        link_href(&nodes).as_deref(),
+        Some("./?page=%E4%BD%BF%E3%81%84%E6%96%B9.md#h-notes")
+    );
+}
+
+#[test]
+fn heading_fragments_are_checked_and_kept_out_of_the_fetch_target() {
+    // The generated link separates the page value and the fragment, so the
+    // fragment never becomes part of the requested file name.
+    let nodes = resolved("[next](./next.md#h-notes)", "docs/guide.md");
+    let href = link_href(&nodes).expect("link");
+    let (path, fragment) = href.split_once('#').expect("fragment");
+    let query = path.strip_prefix("./").expect("shell link");
+    assert_eq!(page_from_search(query).unwrap().as_str(), "docs/next.md");
+    assert!(is_anchor_id(fragment));
+
+    // Fragments that were not generated are rejected with the rest of the
+    // reference, so an arbitrary query or a hand-made anchor stays text.
+    for markdown in [
+        "[x](#top)",
+        "[x](#)",
+        "[x](#h-Notes)",
+        "[x](#h-)",
+        "[x](#日本)",
+        "[x](#h-a--b)",
+        "[x](#h-a#h-b)",
+        "[x](./next.md#top)",
+        "[x](./next.md?x=1#h-notes)",
+        "[x](./next.md#h-notes?x=1)",
+    ] {
+        let nodes = resolved(markdown, "docs/guide.md");
+        assert!(
+            paragraph(&nodes)
+                .iter()
+                .all(|node| !matches!(node, Node::Link { .. })),
+            "unexpected link for {markdown}"
+        );
+    }
+    // Images never take a fragment.
+    let nodes = resolved("![fig](./flow.svg#h-notes)", "docs/guide.md");
+    assert!(paragraph(&nodes)
+        .iter()
+        .all(|node| !matches!(node, Node::Image { .. })));
 }
 
 #[test]

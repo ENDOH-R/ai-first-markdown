@@ -1,6 +1,6 @@
 # AI1stMD
 
-[日本語](README.ja.md) · [Live demo](https://endoh-r.github.io/ai-first-markdown/en/) · [English ZIP](https://github.com/ENDOH-R/ai-first-markdown/releases/download/v0.1.1/ai1stmd-0.1.1-en.zip) · [Japanese ZIP](https://github.com/ENDOH-R/ai-first-markdown/releases/download/v0.1.1/ai1stmd-0.1.1.zip)
+[日本語](https://github.com/ENDOH-R/ai-first-markdown/blob/main/README.ja.md) · [Live demo](https://endoh-r.github.io/ai-first-markdown/en/) · [English ZIP](https://github.com/ENDOH-R/ai-first-markdown/releases/download/v0.2.0/ai1stmd-0.2.0-en.zip) · [Japanese ZIP](https://github.com/ENDOH-R/ai-first-markdown/releases/download/v0.2.0/ai1stmd-0.2.0.zip)
 
 ## Update a website by uploading one Markdown file
 
@@ -12,7 +12,7 @@ AI clients can fetch the same Markdown directly. You maintain one copy of the te
 
 [Read the guide in the browser](https://endoh-r.github.io/ai-first-markdown/en/?page=docs/guide.md) · [View the same guide as Markdown](https://endoh-r.github.io/ai-first-markdown/en/docs/guide.md)
 
-[![Open the English demo showing the rendered Markdown page](docs/viewer-en.png)](https://endoh-r.github.io/ai-first-markdown/en/)
+[![Open the English demo showing the rendered Markdown page](https://raw.githubusercontent.com/ENDOH-R/ai-first-markdown/main/docs/viewer-en.png)](https://endoh-r.github.io/ai-first-markdown/en/)
 
 ## Where to put the files
 
@@ -29,6 +29,10 @@ Publishing directory/
 ├── viewer/        Prebuilt viewer
 └── _headers       MIME and security headers
 ```
+
+Links under `## Documents` in `llms.txt` also appear as the viewer's document list, in the same order. A document missing from that list still opens through `?page=` or a link in the text, and a missing or broken index never changes how the article is shown.
+
+Every heading gets a fixed id that the viewer derives from its text, and the link beside a heading shares it. Level 2 and 3 headings also appear in the in-page contents list, which scrolls to the chosen heading. A shared URL combines the document and the heading, like `…?page=docs/guide.md#h-add-a-page`, and opens at that heading. Because ids come from the heading text, renaming a heading or adding another one above it changes what an older shared URL points to (see the [guide](https://github.com/ENDOH-R/ai-first-markdown/blob/main/docs/guide.md)).
 
 ### Standard web hosting
 
@@ -48,7 +52,7 @@ Create a Pages project using **Direct Upload**. Drag the extracted `site/` folde
 2. **Small edits stay small.** Even in a 100-page manual, fixing a typo on one page takes a single file upload.
 3. **AI tools can find relevant documents.** Group links by task in [llms.txt](https://endoh-r.github.io/ai-first-markdown/en/llms.txt) so tools that read the index can fetch the relevant Markdown directly.
 4. **You can change hosts.** Start in a subdirectory of your existing website and keep the same folder structure if you move.
-5. **Your writing can outlast the viewer.** Ordinary Markdown files can support future features such as search or a table of contents. You can also open them in another editor today.
+5. **Your writing can outlast the viewer.** Ordinary Markdown files keep working: the viewer adds the contents list and heading links on its own, and the same files support future features such as search or open in another editor today.
 
 ---
 

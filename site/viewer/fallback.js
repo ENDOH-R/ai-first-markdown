@@ -13,8 +13,7 @@ window.setTimeout(() => {
   if (article) article.textContent = "";
   const box = document.querySelector("#error");
   if (box) {
+    // The HTML shell contains the localized guidance; reveal it as-is.
     box.hidden = false;
-    box.textContent =
-      "ビューアを起動できませんでした。原文（index.md）またはAI向け目次（llms.txt）をご覧ください。";
   }
 }, 8000);

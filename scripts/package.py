@@ -1,26 +1,45 @@
-"""Build a local distribution and test only its extracted contents."""
+"""Build reproducible Japanese and English distributions from one checkout."""
 import argparse
 import hashlib
 import io
 import json
 from pathlib import Path
+import posixpath
+import re
 import stat
+import string
+import unicodedata
 import subprocess
 import sys
 import tempfile
 import zipfile
+import urllib.parse
 
 ROOT = Path(__file__).resolve().parents[1]
 TARGET = "wasm32-unknown-unknown"
-# Deliberately exclude drafts, local configuration and stale generated files.
-SITE = (
-    "_headers", "index.html", "index.md", "style.css", "llms.txt",
-    "docs/guide.md", "docs/next.md", "docs/overview.md", "assets/flow.svg",
-    "viewer/bootstrap.js", "viewer/fallback.js",
+
+# Files shared by both languages. Language-specific pages live in site/ (ja)
+# and docs/demo-en/ (en); packaging combines them without copying a demo build.
+SHARED_SITE = ("_headers", "style.css", "viewer/bootstrap.js", "viewer/fallback.js")
+PAGE_SITE = (
+    "index.html", "index.md", "llms.txt", "docs/guide.md", "docs/next.md",
+    "docs/overview.md", "assets/flow.svg",
 )
-DOCS = ("README.md", "README.ja.md", "SECURITY.md", "LICENSE-APACHE", "LICENSE-MIT")
+SITE = (*SHARED_SITE, *PAGE_SITE)
+LANGUAGES = ("ja", "en")
+DOCS_COMMON = ("SECURITY.md", "LICENSE-APACHE", "LICENSE-MIT")
+DOCS_JA = ("README.md", "README.ja.md", *DOCS_COMMON)
+DOCS_EN = ("README.md", *DOCS_COMMON)
+DOCS = DOCS_JA
 BINDINGS = ("ai1stmd.js", "ai1stmd_bg.wasm")
 LICENSE_PREFIXES = ("LICENSE", "LICENCE", "COPYING", "COPYRIGHT", "NOTICE", "UNLICENSE")
+PRIVATE_NAMES = {"AGENTS.md", "PLAN.md", "DESIGN.md", "translations.json"}
+PRIVATE_PARTS = {".git", "target", "dist", "node_modules", "__pycache__"}
+
+SCHEME = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
+FENCED_CODE = re.compile(r"```.*?```", re.S)
+MD_LINK = re.compile(r"!?\[[^\]]*\]\(([^)\n]+)\)")
+HTML_ATTR = re.compile(r'\b(?:href|src)="([^"]+)"')
 
 
 def validate_entry_name(name):
@@ -53,6 +72,369 @@ def verify_deterministic(archive, files):
     """Require the archive to match a second build from the same files."""
     if archive.read_bytes() != archive_bytes(files):
         raise ValueError("ZIP archive is not reproducible")
+
+
+def archive_name(version, language):
+    """Archive name from the workspace version; English adds an -en suffix."""
+    if language not in LANGUAGES:
+        raise ValueError(f"Unknown language: {language!r}")
+    suffix = "" if language == "ja" else "-en"
+    return f"ai1stmd-{version}{suffix}.zip"
+
+
+def docs_for(language):
+    return DOCS_JA if language == "ja" else DOCS_EN
+
+
+def site_source(language, name):
+    """Return the source path for a site file in the requested language."""
+    if name not in SITE:
+        raise ValueError(f"Unknown site file: {name!r}")
+    if language not in LANGUAGES:
+        raise ValueError(f"Unknown language: {language!r}")
+    if name in SHARED_SITE:
+        return ROOT / "site" / name
+    root = ROOT / "site" if language == "ja" else ROOT / "docs" / "demo-en"
+    return root / name
+
+
+def distribution_paths(language):
+    return [*docs_for(language), *("site/" + name for name in SITE),
+            *("site/viewer/" + name for name in BINDINGS),
+            "THIRD-PARTY-NOTICES.txt"]
+
+
+def is_private_path(name):
+    """Whether a path belongs to local notes, sources or build output."""
+    parts = name.split("/")
+    base = parts[-1]
+    if base in PRIVATE_NAMES:
+        return True
+    if base.startswith("PHASE") and base.endswith("_REVIEW.md"):
+        return True
+    if any(part in PRIVATE_PARTS for part in parts):
+        return True
+    return name.endswith((".rs", ".toml", ".lock", ".py", ".profraw", ".profdata"))
+
+
+def check_private_paths(files):
+    found = sorted(name for name in files if is_private_path(name))
+    if found:
+        raise ValueError(f"Private path in distribution: {found}")
+
+
+def local_link_targets(name, data):
+    """Links declared by a text source; binaries such as the WASM are skipped.
+
+    Markdown files and every `llms.txt` index are scanned for Markdown links so a
+    broken AI index cannot slip through. HTML shells expose their references
+    through `href`/`src` attributes, which also covers `?page=` links.
+    """
+    is_index = name.rsplit("/", 1)[-1] == "llms.txt"
+    if not (name.endswith((".md", ".html")) or is_index):
+        return []
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError as error:
+        raise ValueError(f"Invalid UTF-8 in {name}: {error}") from error
+    if name.endswith(".html"):
+        return HTML_ATTR.findall(text)
+    return MD_LINK.findall(FENCED_CODE.sub("", text))
+
+
+PAGE_PARAM = "page"
+
+# Japanese letters a file name may contain, matching segment.rs in crates/core:
+# hiragana, katakana, the long vowel mark and Han ideographs. Combining marks
+# (U+3099, U+309A) and kana punctuation such as U+30FB stay outside the set.
+JAPANESE_RANGES = (
+    (0x3041, 0x3096),   # ひらがな
+    (0x309D, 0x309F),   # ひらがなの繰り返し記号
+    (0x30A1, 0x30FA),   # カタカナ
+    (0x30FC, 0x30FF),   # 長音符とカタカナの繰り返し記号
+    (0x3400, 0x4DBF),   # 漢字（CJK拡張A）
+    (0x4E00, 0x9FFF),   # 漢字（CJK統合漢字）
+)
+
+
+def is_japanese_letter(char):
+    """Whether `char` is a Japanese letter allowed in a file name."""
+    code = ord(char)
+    return any(low <= code <= high for low, high in JAPANESE_RANGES)
+
+
+SEGMENT_START = frozenset(
+    string.ascii_letters + string.digits + "-_")
+SEGMENT_CONTINUE = SEGMENT_START | {"."}
+
+
+class PageValueError(ValueError):
+    """A `?page=` value the viewer rejects, with a stable reason token.
+
+    The token is the lower-case `PageError` variant name from
+    crates/core/src/page.rs. tests/page_cases.txt lists the allowed and denied
+    values once, and both implementations check that same file, so a rule can
+    never drift between the checker and the viewer.
+    """
+
+    def __init__(self, reason, value):
+        super().__init__(f"rejected page value {value!r} ({reason})")
+        self.reason = reason
+        self.value = value
+
+
+def hex_digit(data, index):
+    """Value of one hex digit at `index`, or `None` when it is not hex."""
+    if index >= len(data):
+        return None
+    byte = data[index]
+    if 0x30 <= byte <= 0x39:
+        return byte - 0x30
+    if 0x61 <= byte <= 0x66:
+        return byte - 0x61 + 10
+    if 0x41 <= byte <= 0x46:
+        return byte - 0x41 + 10
+    return None
+
+
+def decode_page_segment(raw):
+    """Decode one path segment exactly once, as `decode_segment` does.
+
+    UTF-8 names arrive either percent-encoded or as literal characters, so bytes
+    above 0x7F are kept and the whole segment must then decode as UTF-8. Nothing
+    is normalized: the name always refers to the bytes the server holds.
+    """
+    try:
+        data = raw.encode("utf-8")
+    except UnicodeEncodeError:
+        raise PageValueError("invalid-utf8", raw) from None
+    decoded = bytearray()
+    index = 0
+    while index < len(data):
+        byte = data[index]
+        if byte == ord("%"):
+            high = hex_digit(data, index + 1)
+            low = hex_digit(data, index + 2)
+            if high is None or low is None:
+                raise PageValueError("invalid-percent", raw)
+            value = (high << 4) | low
+            if value in (ord("/"), ord("\\")):
+                raise PageValueError("encoded-separator", raw)
+            if value == ord("%"):
+                raise PageValueError("encoded-residual-percent", raw)
+            if value <= 0x1F or value == 0x7F:
+                raise PageValueError("control-character", raw)
+            decoded.append(value)
+            index += 3
+        elif byte == ord("\\"):
+            raise PageValueError("backslash", raw)
+        elif byte <= 0x1F or byte == 0x7F:
+            raise PageValueError("control-character", raw)
+        else:
+            decoded.append(byte)
+            index += 1
+    try:
+        text = decoded.decode("utf-8")
+    except UnicodeDecodeError:
+        raise PageValueError("invalid-utf8", raw) from None
+    if any(unicodedata.category(char) == "Cc" for char in text):
+        raise PageValueError("control-character", raw)
+    return text
+
+
+def validate_page_segment(segment, raw):
+    """Reject segments outside the character set (`validate_segment`)."""
+    if not segment:
+        raise PageValueError("empty-segment", raw)
+    if segment in (".", ".."):
+        raise PageValueError("dot-segment", raw)
+    if not is_segment_start(segment[0]):
+        raise PageValueError("invalid-segment", raw)
+    if any(not is_segment_continue(char) for char in segment[1:]):
+        raise PageValueError("invalid-segment", raw)
+
+
+def is_segment_start(char):
+    """ASCII letters, digits, `-`, `_` or a Japanese letter."""
+    return char in SEGMENT_START or is_japanese_letter(char)
+
+
+def is_segment_continue(char):
+    return char in SEGMENT_CONTINUE or is_japanese_letter(char)
+
+
+def page_document(value):
+    """Canonical document path for a raw `page` value (`DocumentPath::parse`)."""
+    if not value:
+        raise PageValueError("empty-value", value)
+    segments = []
+    for part in value.split("/"):
+        segment = decode_page_segment(part)
+        validate_page_segment(segment, value)
+        segments.append(segment)
+    if not segments[-1].endswith(".md"):
+        raise PageValueError("not-markdown", value)
+    return "/".join(segments)
+
+
+def decode_query_name(raw):
+    """Leniently decode a parameter name; `None` when an escape is invalid."""
+    data = raw.encode("utf-8")
+    decoded = bytearray()
+    index = 0
+    while index < len(data):
+        if data[index] == ord("%"):
+            high = hex_digit(data, index + 1)
+            low = hex_digit(data, index + 2)
+            if high is None or low is None:
+                return None
+            decoded.append((high << 4) | low)
+            index += 3
+        else:
+            decoded.append(data[index])
+            index += 1
+    return decoded.decode("utf-8", "replace")
+
+
+def page_parameter(query):
+    """Document named by a raw query string, `None` when it has no `page`.
+
+    The raw value is validated segment by segment before it is decoded once, so
+    `?page=docs%2Fguide.md` stays a rejected encoded separator instead of
+    silently becoming a directory link, and `?page=style.css` cannot request a
+    non-document. Raises `PageValueError` for anything the viewer rejects.
+    """
+    query = query[1:] if query.startswith("?") else query
+    found = None
+    for pair in query.split("&"):
+        if not pair:
+            continue
+        name, separator, value = pair.partition("=")
+        if decode_query_name(name) != PAGE_PARAM:
+            continue
+        if found is not None:
+            raise PageValueError("duplicate", pair)
+        if not separator or not value:
+            raise PageValueError("empty-value", pair)
+        found = value
+    return None if found is None else page_document(found)
+
+
+def resolve_shell_base(name, path, target):
+    """Archive directory a `?page=` reference is resolved against.
+
+    The viewer resolves page values against the shell's deployment base, so a
+    page query only applies to the shell itself: an empty or directory URL, or
+    a path naming an `index.html`. The base is that shell's directory; joining
+    the value to the shell file name produced `site/index.html/docs/guide.md`.
+    """
+    raw = urllib.parse.unquote(path.split("#", 1)[0])
+    if raw.startswith("/"):
+        trimmed = raw.lstrip("/")
+        resolved = posixpath.normpath(posixpath.join("site", trimmed or "."))
+        directory = not trimmed or trimmed.endswith("/")
+    else:
+        resolved = posixpath.normpath(
+            posixpath.join(posixpath.dirname(name), raw or ".")
+        )
+        directory = not raw or raw.endswith("/") or raw in (".", "..")
+    if not directory:
+        if posixpath.basename(resolved) != "index.html":
+            raise ValueError(f"page query on a non-shell reference {target!r}")
+        resolved = posixpath.dirname(resolved)
+    return "" if resolved == "." else resolved
+
+
+def referenced_path(name, target):
+    """Archive path one local reference requires, or `None` if none applies.
+
+    Raises `ValueError` for references the viewer would reject, so a shell cannot
+    point at a document outside the deployment base.
+    """
+    path, _, query = target.partition("?")
+    if query:
+        try:
+            page = page_parameter(query)
+        except PageValueError as error:
+            raise ValueError(f"invalid page reference {target!r}: {error}") from None
+        if page is not None:
+            base = resolve_shell_base(name, path, target)
+            required = posixpath.normpath(posixpath.join(base, page))
+            if required != "site" and not required.startswith("site/"):
+                raise ValueError(f"page reference outside the deployment base {target!r}")
+            return required
+    if not path:
+        # A bare query such as "?view=raw" names no packaged file.
+        return None
+    path = urllib.parse.unquote(path.split("#", 1)[0])
+    if path.startswith("/"):
+        return posixpath.normpath(posixpath.join("site", path.lstrip("/")))
+    if path.endswith("/"):
+        path += "index.html"
+    required = posixpath.normpath(posixpath.join(posixpath.dirname(name), path))
+    if name.startswith("site/") and not required.startswith("site/"):
+        # Links that leave the deployment base are intentionally shown as text
+        # by the viewer, so they are not archive requirements.
+        return None
+    if required in ("", ".", "..") or required.startswith("../"):
+        return None
+    return required
+
+
+def check_internal_links(files):
+    """Verify that bundled links, page references and assets resolve in the ZIP."""
+    errors = []
+    for name, data in files.items():
+        for raw in local_link_targets(name, data):
+            target = raw.strip().split()[0] if raw.strip() else ""
+            if not target or target.startswith("#"):
+                continue
+            if target.startswith("//") or SCHEME.match(target):
+                continue
+            try:
+                required = referenced_path(name, target)
+            except ValueError as error:
+                errors.append(f"{name}: {error}")
+                continue
+            if required is not None and required not in files:
+                errors.append(f"{name}: missing link target {raw!r} -> {required}")
+    if errors:
+        raise ValueError("Broken internal links:\n" + "\n".join(errors))
+
+
+def check_shell_language(files, language):
+    html = files["site/index.html"].decode("utf-8")
+    marker, startup = {
+        "ja": ('lang="ja"', "ビューアを起動できませんでした"),
+        "en": ('lang="en"', "The viewer could not start"),
+    }[language]
+    if marker not in html:
+        raise ValueError(f"site/index.html is not marked as {language}")
+    if startup not in html:
+        raise ValueError(f"site/index.html lacks the {language} startup guidance")
+
+
+def validate_distribution(files, language):
+    check_private_paths(files)
+    expected = set(distribution_paths(language))
+    if set(files) != expected:
+        missing = sorted(expected - set(files))
+        extra = sorted(set(files) - expected)
+        raise ValueError(f"Unexpected distribution contents: missing={missing} extra={extra}")
+    if language not in LANGUAGES:
+        raise ValueError(f"Unknown language: {language!r}")
+    check_shell_language(files, language)
+    headers = files["site/_headers"].decode("utf-8")
+    for line in (
+        "X-Content-Type-Options: nosniff",
+        "X-Frame-Options: DENY",
+        "Content-Security-Policy: frame-ancestors 'none'",
+        "Content-Type: text/markdown; charset=utf-8",
+        "Content-Type: application/wasm",
+    ):
+        if line not in headers:
+            raise ValueError(f"site/_headers lacks {line!r}")
+    check_internal_links(files)
 
 
 def license_files(pkg, directory):
@@ -109,10 +491,15 @@ def check_bindgen_version(expected):
         raise RuntimeError(f"Install {expected} to match Cargo.lock{found}")
 
 
-def build(work):
-    metadata = json.loads(subprocess.check_output([
-        "cargo", "metadata", "--locked", "--format-version=1", "--filter-platform", TARGET
-    ], cwd=ROOT))
+def workspace_version(metadata):
+    members = set(metadata["workspace_members"])
+    versions = {pkg["version"] for pkg in metadata["packages"] if pkg["id"] in members}
+    if len(versions) != 1:
+        raise ValueError(f"Expected one workspace version, found {sorted(versions)}")
+    return versions.pop()
+
+
+def build_bindings(work, metadata):
     packages = {p["name"]: p["version"] for p in metadata["packages"]}
     expected = "wasm-bindgen " + packages["wasm-bindgen"]
     check_bindgen_version(expected)
@@ -121,25 +508,28 @@ def build(work):
     wasm = Path(metadata["target_directory"]) / TARGET / "release/ai1stmd.wasm"
     subprocess.run(["wasm-bindgen", str(wasm), "--target", "web", "--no-typescript",
                     "--out-dir", str(work), "--out-name", "ai1stmd"], check=True)
+
+
+def distribution_files(metadata, work, version, language):
     files = {}
-    archive_names = [*DOCS, *("site/" + path for path in SITE),
-                     *("site/viewer/" + path for path in BINDINGS)]
-    if len(archive_names) != len(set(archive_names)):
-        raise ValueError("Duplicate distribution path")
-    for name in archive_names:
-        validate_entry_name(name)
-    for name in (*DOCS, *("site/" + path for path in SITE)):
+    for name in docs_for(language):
         path = ROOT / name
         if path.resolve() != path:
             raise ValueError(f"Unexpected symlink: {name}")
         files[name] = path.read_bytes()
+    for name in SITE:
+        path = site_source(language, name)
+        if path.resolve() != path:
+            raise ValueError(f"Unexpected symlink: {name}")
+        files["site/" + name] = path.read_bytes()
     for name in BINDINGS:
         files["site/viewer/" + name] = (work / name).read_bytes()
     files["THIRD-PARTY-NOTICES.txt"] = notices(metadata)
-    return f"ai1stmd-{packages['ai1stmd-viewer']}.zip", files
+    validate_distribution(files, language)
+    return files
 
 
-def verify(archive, files, destination):
+def verify(archive, files, destination, language=None):
     destination.mkdir()
     with zipfile.ZipFile(archive) as bundle:
         infos = bundle.infolist()
@@ -162,32 +552,61 @@ def verify(archive, files, destination):
     site = destination / "site"
     if not (site / "viewer/ai1stmd_bg.wasm").read_bytes().startswith(b"\0asm\1\0\0\0"):
         raise ValueError("Invalid WASM header")
+    if language is not None:
+        if language not in LANGUAGES:
+            raise ValueError(f"Unknown language: {language!r}")
+        html = (site / "index.html").read_text(encoding="utf-8")
+        marker, startup = {
+            "ja": ('lang="ja"', "ビューアを起動できませんでした"),
+            "en": ('lang="en"', "The viewer could not start"),
+        }[language]
+        if marker not in html or startup not in html:
+            raise ValueError(f"Extracted site is not the {language} shell")
     return site
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--browser", action="store_true", help="run Chrome on the extracted site")
+    parser.add_argument("--lang", choices=(*LANGUAGES, "all"), default="ja",
+                        help="build one language or both (default: ja)")
+    parser.add_argument("--browser", action="store_true", help="run Chrome on extracted sites")
     args = parser.parse_args()
+    languages = LANGUAGES if args.lang == "all" else (args.lang,)
     dist = ROOT / "dist"
     dist.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=dist) as tmp:
         work = Path(tmp)
-        name, files = build(work)
-        archive = work / name
-        archive.write_bytes(archive_bytes(files))
-        verify_deterministic(archive, files)
-        site = verify(archive, files, work / "extracted")
+        metadata = json.loads(subprocess.check_output([
+            "cargo", "metadata", "--locked", "--format-version=1", "--filter-platform", TARGET
+        ], cwd=ROOT))
+        version = workspace_version(metadata)
+        build_bindings(work, metadata)
+        sites = {}
+        for language in languages:
+            name = archive_name(version, language)
+            files = distribution_files(metadata, work, version, language)
+            archive = work / name
+            archive.write_bytes(archive_bytes(files))
+            verify_deterministic(archive, files)
+            sites[language] = verify(archive, files, work / ("extracted-" + language), language)
+            digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+            archive.replace(dist / name)
+            print(f"Verified {len(files)} files in dist/{name}\nSHA-256 {digest}")
         if args.browser:
-            subprocess.run([sys.executable, "-B", str(ROOT / "tests/browser/run_tests.py"),
-                            "--site", str(site)], check=True)
-        digest = hashlib.sha256(archive.read_bytes()).hexdigest()
-        archive.replace(dist / name)
-        print(f"Verified {len(files)} files in dist/{name}\nSHA-256 {digest}")
+            for language, site in sites.items():
+                subprocess.run([sys.executable, "-B", str(ROOT / "tests/browser/check_language.py"),
+                                "--site", str(site), "--lang", language], check=True)
+            if "ja" in sites:
+                subprocess.run([sys.executable, "-B", str(ROOT / "tests/browser/run_tests.py"),
+                                "--site", str(sites["ja"])], check=True)
 
 
 if __name__ == "__main__":
     try:
         main()
+    except subprocess.CalledProcessError as error:
+        script = next((Path(arg).name for arg in error.cmd if str(arg).endswith(".py")),
+                      "command")
+        raise SystemExit(f"error: {script} failed (exit {error.returncode})")
     except (OSError, RuntimeError, ValueError) as error:
         raise SystemExit(f"error: {error}")

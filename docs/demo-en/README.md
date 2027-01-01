@@ -2,6 +2,12 @@
 
 [Open the English site](https://endoh-r.github.io/ai-first-markdown/en/) · [Open the Japanese site](https://endoh-r.github.io/ai-first-markdown/)
 
-The Markdown samples and AI index in this directory are the content for the English demo. The published files, including the translated shell, diagram, and WebAssembly viewer, live in the [en directory on gh-pages](https://github.com/ENDOH-R/ai-first-markdown/tree/gh-pages/en).
+The Markdown samples, AI index, and English HTML shell in this directory are the
+source for the English distribution and demo. `scripts/package.py --lang all`
+combines them with the shared viewer and assets from `site/`.
 
-The English viewer uses the v0.1.1 source with the text substitutions in [translations.json](translations.json). To reproduce the translated viewer, apply those substitutions to the matching string literals in a temporary copy of the Rust sources, then follow the [build instructions](../guide.md#build-the-viewer-and-serve-the-site). Place the generated bindings in the English site's viewer directory. Editing Markdown alone requires no rebuild.
+The viewer chooses its interface language from the `lang` attribute of the HTML
+shell (`en` or `ja`) and uses the Rust translation tables in
+`crates/viewer/src/i18n.rs`. Packaging no longer rewrites Rust source strings or
+depends on files from the published demo. Editing Markdown alone requires no
+rebuild.

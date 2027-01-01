@@ -20,6 +20,8 @@
 </div>
 </header>
 <main>
+<nav id="documents" class="documents" aria-label="文書一覧" hidden></nav>
+<nav id="toc" class="toc" aria-label="このページの目次" hidden></nav>
 <div class="toolbar">
 <div class="switch" role="group" aria-label="表示方式">
 <button type="button" id="rendered" aria-pressed="true" disabled>整形表示</button>
@@ -33,7 +35,7 @@
 <section class="sheet" aria-label="Markdown本文">
 <article id="document" aria-live="polite"></article>
 <pre id="source" hidden></pre>
-<p id="error" hidden></p>
+<p id="error" hidden>ビューアを起動できませんでした。原文（index.md）またはAI向け目次（llms.txt）をご覧ください。</p>
 <noscript>
 <p>JavaScriptが無効です。<a href="./index.md">トップの原文</a>または<a href="./llms.txt">AI向け目次</a>をご覧ください。</p>
 </noscript>

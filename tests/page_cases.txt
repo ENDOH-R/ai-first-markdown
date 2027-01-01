@@ -1,0 +1,60 @@
+# Shared ?page= value cases for crates/core/src/page.rs and scripts/package.py.
+# Columns are tab separated: allow <value> <canonical> | deny <value> <reason>.
+# The reason token is the lower-case PageError variant name from page.rs.
+# Phase 4B adds Japanese filenames here so the viewer and the distribution
+# checker keep the same allow and deny examples. Ranges: hiragana, katakana,
+# the long vowel mark and Han ideographs. Combining marks and kana punctuation
+# are denied, and nothing is normalized.
+allow	index.md	index.md
+allow	docs/guide.md	docs/guide.md
+allow	a/b/c.md	a/b/c.md
+allow	a-b_c.1.md	a-b_c.1.md
+allow	a..b.md	a..b.md
+allow	0.md	0.md
+allow	_draft.md	_draft.md
+allow	%6e%65xt.md	next.md
+allow	x%2Emd	x.md
+allow	docs/%67uide.md	docs/guide.md
+allow	使い方.md	使い方.md
+allow	docs/使い方.md	docs/使い方.md
+allow	docs/%E4%BD%BF%E3%81%84%E6%96%B9.md	docs/使い方.md
+allow	ガイド/概要.md	ガイド/概要.md
+allow	コーヒー.md	コーヒー.md
+allow	漢字とひらがなとカタカナ.md	漢字とひらがなとカタカナ.md
+allow	_下書き.md	_下書き.md
+allow	2章.md	2章.md
+deny		empty-value
+deny	/index.md	empty-segment
+deny	//example.org/a.md	empty-segment
+deny	docs//guide.md	empty-segment
+deny	docs/	empty-segment
+deny	../x.md	dot-segment
+deny	docs/../x.md	dot-segment
+deny	./x.md	dot-segment
+deny	docs/%2e%2e/x.md	dot-segment
+deny	.hidden.md	invalid-segment
+deny	docs/guide	not-markdown
+deny	style.css	not-markdown
+deny	docs/guide.MD	not-markdown
+deny	docs/a b.md	invalid-segment
+deny	docs/a?b.md	invalid-segment
+deny	docs/a#b.md	invalid-segment
+deny	docs\guide.md	backslash
+deny	docs/a%09b.md	control-character
+deny	docs/%FF.md	invalid-utf8
+deny	docs/%E4%BD.md	invalid-utf8
+deny	docs/%C2%80.md	control-character
+deny	docs/😀.md	invalid-segment
+deny	docs/・.md	invalid-segment
+deny	docs/が.md	invalid-segment
+deny	docs/日本語 名前.md	invalid-segment
+deny	docs/％.md	invalid-segment
+deny	docs/%E3%80%80.md	invalid-segment
+deny	docs/%E2%80%8B.md	invalid-segment
+deny	docs/привет.md	invalid-segment
+deny	docs/a%2Fb.md	encoded-separator
+deny	docs%2Fguide.md	encoded-separator
+deny	docs/a%5Cb.md	encoded-separator
+deny	docs/%252e%252e/x.md	encoded-residual-percent
+deny	docs/%ZZ.md	invalid-percent
+deny	docs/a%2.md	invalid-percent

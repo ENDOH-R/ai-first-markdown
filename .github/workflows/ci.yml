@@ -25,10 +25,10 @@ jobs:
           cargo clippy --workspace --all-targets --locked -- -D warnings
           cargo test --workspace --locked
           python3 -B -m unittest discover -s tests
-      - name: Build and test the extracted distribution in Chrome
+      - name: Build and test both extracted distributions in Chrome
         run: |
           cargo install wasm-bindgen-cli --version "$WASM_BINDGEN_VERSION" --locked
-          python3 -B scripts/package.py --browser
+          python3 -B scripts/package.py --lang all --browser
       - name: Upload the verified distribution
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:

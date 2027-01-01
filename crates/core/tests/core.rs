@@ -184,8 +184,13 @@ fn first_paragraph(nodes: &[Node]) -> Vec<Node> {
 fn parses_headings_and_inline_elements() {
     let nodes = parse_markdown("# Title\n\n**bold** *em* ~~strike~~ `code`\n").unwrap();
     match &nodes[0] {
-        Node::Heading { level, children } => {
+        Node::Heading {
+            level,
+            id,
+            children,
+        } => {
             assert_eq!(*level, 1);
+            assert_eq!(id, "h-title");
             assert_eq!(children, &vec![Node::Text("Title".into())]);
         }
         other => panic!("expected heading, got {other:?}"),

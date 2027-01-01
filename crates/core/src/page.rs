@@ -1,19 +1,27 @@
 //! Page selection and in-document reference resolution (DESIGN.md 5.1).
 //!
-//! Phase 2 rules:
+//! Phase 2 rules, extended by Phase 4B:
 //! - The `page` query parameter selects a document relative to the deployment
-//!   base. Values are ASCII, lowercase `.md`, and every segment starts with an
-//!   alphanumeric, hyphen or underscore.
-//! - Percent escapes are decoded exactly once. Encoded separators, a residual
-//!   `%`, control characters, backslashes and non-ASCII values are rejected.
+//!   base. Values are lowercase `.md`; every segment starts with an ASCII
+//!   alphanumeric, hyphen, underscore or Japanese letter, and may continue with
+//!   those plus `.`.
+//! - Percent escapes are decoded exactly once by the shared segment module.
+//!   Encoded separators, a residual `%`, control characters, backslashes and
+//!   invalid UTF-8 are rejected. Names are never normalized.
+//! - Generated links encode every segment, so `docs/使い方.md` becomes
+//!   `./?page=docs/%E4%BD%BF%E3%81%84%E6%96%B9.md`.
 //! - Body links and images are resolved against the displayed document. Literal
 //!   `.` and `..` are allowed there, but the deployment base cannot be escaped.
 //! - Local `.md` links become `./?page=…` shell links. Other local files stay
-//!   relative asset links. Query strings and fragments on local references are
-//!   not supported in the MVP.
+//!   relative asset links. Query strings on local references are still
+//!   rejected; a heading fragment (Phase 4D) is allowed and stays a fragment,
+//!   so it never reaches the document request.
+//! - `#h-…` links to a heading in the same document keep the fragment only, so
+//!   the browser moves inside the page without fetching it again.
 
 use std::fmt;
 
+use crate::segment::{decode_segment, encode_path, validate_segment, SegmentError};
 use crate::Node;
 
 /// Document shown when the `page` parameter is absent.
@@ -38,8 +46,8 @@ impl DocumentPath {
         }
         let mut segments = Vec::new();
         for part in raw.split('/') {
-            let segment = decode_segment(part)?;
-            validate_segment(&segment)?;
+            let segment = decode_segment(part).map_err(page_error)?;
+            validate_segment(&segment).map_err(page_error)?;
             segments.push(segment);
         }
         let last = segments.last().expect("at least one segment");
@@ -49,9 +57,14 @@ impl DocumentPath {
         Ok(Self(segments.join("/")))
     }
 
-    /// Canonical path such as `index.md` or `docs/guide.md`.
+    /// Canonical path such as `index.md` or `docs/使い方.md`.
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+
+    /// The same path with every segment percent-encoded, for URLs and `href`.
+    pub fn to_url(&self) -> String {
+        encode_path(&self.0)
     }
 
     fn parent_segments(&self) -> Vec<String> {
@@ -84,10 +97,10 @@ pub enum PageError {
     EncodedResidualPercent,
     /// A literal backslash is present.
     Backslash,
-    /// A control character is present.
+    /// A control character is present, literal or decoded.
     ControlCharacter,
-    /// A non-ASCII byte is present after decoding.
-    NonAscii,
+    /// The decoded value is not valid UTF-8.
+    InvalidUtf8,
 }
 
 impl fmt::Display for PageError {
@@ -106,7 +119,7 @@ impl fmt::Display for PageError {
             }
             PageError::Backslash => "ページ指定に逆斜線があります",
             PageError::ControlCharacter => "ページ指定に制御文字があります",
-            PageError::NonAscii => "ページ指定にASCII以外の文字があります",
+            PageError::InvalidUtf8 => "ページ指定が正しいUTF-8ではありません",
         };
         f.write_str(message)
     }
@@ -165,8 +178,13 @@ fn resolve_list(nodes: Vec<Node>, current: &DocumentPath) -> Vec<Node> {
 
 fn resolve_node(node: Node, current: &DocumentPath) -> Vec<Node> {
     match node {
-        Node::Heading { level, children } => vec![Node::Heading {
+        Node::Heading {
             level,
+            id,
+            children,
+        } => vec![Node::Heading {
+            level,
+            id,
             children: resolve_list(children, current),
         }],
         Node::Paragraph(children) => vec![Node::Paragraph(resolve_list(children, current))],
@@ -242,11 +260,39 @@ fn resolve_link_href(raw: &str, current: &DocumentPath) -> Option<String> {
     if has_http_scheme(raw) {
         return Some(raw.to_string());
     }
-    let path = resolve_relative_path(raw, current)?;
-    if path.ends_with(".md") {
-        Some(format!("./?page={path}"))
+    let (target, fragment) = match raw.split_once('#') {
+        Some((target, fragment)) => (target, Some(fragment)),
+        None => (raw, None),
+    };
+    // The fragment must be a generated heading id; anything else is dropped.
+    let fragment = match fragment {
+        Some(value) => {
+            if !crate::is_anchor_id(value) {
+                return None;
+            }
+            Some(value)
+        }
+        None => None,
+    };
+    if target.is_empty() {
+        // Same-document reference: no shell URL and no request, so following it
+        // moves inside the rendered page and stays out of the network.
+        return fragment.map(|id| format!("#{id}"));
+    }
+    let path = resolve_relative_path(target, current)?;
+    // Generated references encode each segment, so the browser cannot re-encode
+    // a name differently from the file that is actually deployed.
+    let encoded = if path.ends_with(".md") {
+        format!("./?page={}", encode_path(&path))
     } else {
-        Some(path)
+        encode_path(&path)
+    };
+    match fragment {
+        // A link that names the open document is still a same-document move:
+        // `./index.md#h-x` must not reload the article through the shell URL.
+        Some(id) if path == current.as_str() => Some(format!("#{id}")),
+        Some(id) => Some(format!("{encoded}#{id}")),
+        None => Some(encoded),
     }
 }
 
@@ -254,7 +300,7 @@ fn resolve_image_src(raw: &str, current: &DocumentPath) -> Option<String> {
     if has_http_scheme(raw) {
         return None;
     }
-    resolve_relative_path(raw, current)
+    Some(encode_path(&resolve_relative_path(raw, current)?))
 }
 
 fn has_http_scheme(raw: &str) -> bool {
@@ -292,71 +338,18 @@ fn resolve_relative_path(raw: &str, current: &DocumentPath) -> Option<String> {
     Some(stack.join("/"))
 }
 
-fn validate_segment(segment: &str) -> Result<(), PageError> {
-    if segment.is_empty() {
-        return Err(PageError::EmptySegment);
+fn page_error(error: SegmentError) -> PageError {
+    match error {
+        SegmentError::InvalidPercent => PageError::InvalidPercent,
+        SegmentError::EncodedSeparator => PageError::EncodedSeparator,
+        SegmentError::EncodedResidualPercent => PageError::EncodedResidualPercent,
+        SegmentError::Backslash => PageError::Backslash,
+        SegmentError::ControlCharacter => PageError::ControlCharacter,
+        SegmentError::InvalidUtf8 => PageError::InvalidUtf8,
+        SegmentError::Empty => PageError::EmptySegment,
+        SegmentError::Dot => PageError::DotSegment,
+        SegmentError::InvalidChar => PageError::InvalidSegment,
     }
-    if segment == "." || segment == ".." {
-        return Err(PageError::DotSegment);
-    }
-    let mut chars = segment.chars();
-    let first = chars.next().expect("non-empty");
-    if !is_segment_start(first) {
-        return Err(PageError::InvalidSegment);
-    }
-    if !chars.all(is_segment_continue) {
-        return Err(PageError::InvalidSegment);
-    }
-    Ok(())
-}
-
-fn is_segment_start(c: char) -> bool {
-    c.is_ascii_alphanumeric() || c == '-' || c == '_'
-}
-
-fn is_segment_continue(c: char) -> bool {
-    is_segment_start(c) || c == '.'
-}
-
-/// Decodes one path segment exactly once and rejects unsafe results.
-fn decode_segment(raw: &str) -> Result<String, PageError> {
-    let bytes = raw.as_bytes();
-    let mut decoded = Vec::with_capacity(bytes.len());
-    let mut index = 0;
-    while index < bytes.len() {
-        match bytes[index] {
-            b'%' => {
-                let high = bytes
-                    .get(index + 1)
-                    .and_then(|byte| hex_value(*byte))
-                    .ok_or(PageError::InvalidPercent)?;
-                let low = bytes
-                    .get(index + 2)
-                    .and_then(|byte| hex_value(*byte))
-                    .ok_or(PageError::InvalidPercent)?;
-                let value = (high << 4) | low;
-                match value {
-                    b'/' | b'\\' => return Err(PageError::EncodedSeparator),
-                    b'%' => return Err(PageError::EncodedResidualPercent),
-                    0x00..=0x1f | 0x7f => return Err(PageError::ControlCharacter),
-                    0x80..=0xff => return Err(PageError::NonAscii),
-                    _ => decoded.push(value),
-                }
-                index += 3;
-            }
-            b'\\' => return Err(PageError::Backslash),
-            byte @ (0x00..=0x1f | 0x7f) => {
-                let _ = byte;
-                return Err(PageError::ControlCharacter);
-            }
-            byte if byte >= 0x80 => return Err(PageError::NonAscii),
-            byte => {
-                decoded.push(byte);
-                index += 1;
-            }
-        }
-    }
-    Ok(String::from_utf8(decoded).expect("decoded bytes are ASCII"))
 }
 
 fn decode_name(raw: &str) -> Option<String> {

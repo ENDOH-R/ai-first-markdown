@@ -4,14 +4,14 @@ version = 4
 
 [[package]]
 name = "ai1stmd-core"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "pulldown-cmark",
 ]
 
 [[package]]
 name = "ai1stmd-viewer"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "ai1stmd-core",
  "js-sys",

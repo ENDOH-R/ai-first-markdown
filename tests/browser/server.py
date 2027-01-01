@@ -53,7 +53,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.close_connection = True
             return
 
-        if path == "/slow/viewer/ai1stmd_bg.wasm":
+        if path == "/slownav/llms.txt":
+            # Phase 4C: a slow index must arrive after the article, not hold it.
+            time.sleep(6.0)
+        elif path == "/slowimg/assets/flow.svg":
+            # Phase 4D修正（R4）: an image above a heading that arrives late.
+            time.sleep(1.5)
+        elif path == "/slow/viewer/ai1stmd_bg.wasm":
             time.sleep(10.0)
         elif path == "/stalled/viewer/ai1stmd_bg.wasm":
             # Return a valid WASM response after the viewer's startup deadline.

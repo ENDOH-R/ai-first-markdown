@@ -5,7 +5,9 @@
 //! - Images may only be relative references; external and `data:` images are rejected.
 //! - Control characters, whitespace, backslashes and protocol-relative `//` are rejected.
 //! - Percent escapes must be well formed; one round of decoding must not yield
-//!   a separator (`/`, `\`), a control character, or a residual `%`.
+//!   a separator (`/`, `\`), a control character, or a residual `%`. The escape
+//!   decoder and the character rules are shared with the `page` value
+//!   (`segment.rs`), so Japanese names behave the same in links and in the URL.
 //!
 //! Relative path resolution against the deployment base is a Phase 2 concern.
 
@@ -92,19 +94,17 @@ fn is_scheme(scheme: &str) -> bool {
 ///
 /// The decoded byte sequence must be valid UTF-8, must not contain control
 /// characters, and must not introduce path separators or another `%`.
+/// `segment::decode_escape` is the same decoder the `page` value uses, so a
+/// name accepted here cannot be rejected there.
 fn validate_percent_escapes(raw: &str) -> Option<()> {
     let bytes = raw.as_bytes();
     let mut decoded: Vec<u8> = Vec::with_capacity(bytes.len());
     let mut index = 0;
     while index < bytes.len() {
         if bytes[index] == b'%' {
-            let hex = raw.get(index + 1..index + 3)?;
-            let value = u8::from_str_radix(hex, 16).ok()?;
-            if value == b'/' || value == b'\\' || value == b'%' || value < 0x20 || value == 0x7f {
-                return None;
-            }
+            let (value, next) = crate::segment::decode_escape(bytes, index).ok()?;
             decoded.push(value);
-            index += 3;
+            index = next;
         } else {
             let ch = raw[index..].chars().next()?;
             let mut buffer = [0u8; 4];

@@ -3,10 +3,24 @@
 //! The crate has no browser dependencies. It runs natively for tests and is
 //! reused by the WASM viewer. Parsing produces a tree of allowed elements only;
 //! raw HTML is kept as text so that the viewer never inserts unverified HTML.
+//! The `llms.txt` navigation index is parsed here too, so the browser only
+//! binds it to the DOM.
 
+mod anchors;
+mod documents;
 mod page;
+mod segment;
 mod url;
 
+pub use anchors::{
+    anchor_slug, is_anchor_id, table_of_contents, HeadingAnchors, TocEntry, ANCHOR_PREFIX,
+    EMPTY_HEADING_ANCHOR, MAX_ANCHOR_CHARS, MAX_ANCHOR_SLUG_CHARS, MAX_TOC_LABEL_CHARS,
+    TOC_FIRST_LEVEL, TOC_LAST_LEVEL,
+};
+pub use documents::{
+    document_index, parse_document_index, DocumentEntry, IndexError, DOCUMENTS_HEADING,
+    MAX_INDEX_BYTES, MAX_INDEX_ENTRIES, MAX_INDEX_TITLE_CHARS,
+};
 pub use page::{page_from_search, resolve_links, DocumentPath, PageError, INDEX_DOCUMENT};
 pub use url::{sanitize_url, UrlContext};
 
@@ -26,7 +40,7 @@ pub const MAX_WIRE_BYTES: usize = MAX_DOCUMENT_BYTES + 3;
 /// Maximum nesting depth of Markdown elements, including inline elements.
 pub const MAX_NESTING_DEPTH: usize = 64;
 
-const BOM: &[u8] = b"\xEF\xBB\xBF";
+pub(crate) const BOM: &[u8] = b"\xEF\xBB\xBF";
 
 /// Errors returned while turning bytes into text.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -99,6 +113,8 @@ pub type Row = Vec<Cell>;
 pub enum Node {
     Heading {
         level: u8,
+        /// Fragment-safe id shared by the heading, its link and the contents.
+        id: String,
         children: Vec<Node>,
     },
     Paragraph(Vec<Node>),
@@ -151,6 +167,7 @@ pub fn parse_markdown(markdown: &str) -> Result<Vec<Node>, ParseError> {
     let mut root: Vec<Node> = Vec::new();
     let mut stack: Vec<Frame> = Vec::new();
     let mut depth = 0usize;
+    let mut anchors = anchors::HeadingAnchors::new();
 
     for event in Parser::new_ext(markdown, options) {
         match event {
@@ -165,7 +182,7 @@ pub fn parse_markdown(markdown: &str) -> Result<Vec<Node>, ParseError> {
             }
             Event::End(tag) => {
                 depth = depth.saturating_sub(1);
-                end_tag(tag, &mut root, &mut stack);
+                end_tag(tag, &mut root, &mut stack, &mut anchors);
             }
             Event::Text(text) => match stack.last_mut() {
                 Some(Frame::Elem {
@@ -331,11 +348,23 @@ fn start_tag(tag: Tag<'_>, stack: &mut Vec<Frame>) {
     }
 }
 
-fn end_tag(tag: TagEnd, root: &mut Vec<Node>, stack: &mut Vec<Frame>) {
+fn end_tag(
+    tag: TagEnd,
+    root: &mut Vec<Node>,
+    stack: &mut Vec<Frame>,
+    anchors: &mut anchors::HeadingAnchors,
+) {
     match tag {
         TagEnd::Paragraph => close_element(root, stack, |_, children| Node::Paragraph(children)),
         TagEnd::Heading(_) => close_element(root, stack, |kind, children| match kind {
-            ElemKind::Heading(level) => Node::Heading { level, children },
+            ElemKind::Heading(level) => {
+                let id = anchors.assign(&plain_text(&children));
+                Node::Heading {
+                    level,
+                    id,
+                    children,
+                }
+            }
             _ => Node::Paragraph(children),
         }),
         TagEnd::BlockQuote(_) => {
@@ -521,8 +550,8 @@ fn non_empty(value: String) -> Option<String> {
     }
 }
 
-/// Best-effort plain text used for image alternative text.
-fn plain_text(nodes: &[Node]) -> String {
+/// Best-effort plain text used for image alternative text and heading ids.
+pub(crate) fn plain_text(nodes: &[Node]) -> String {
     let mut out = String::new();
     append_plain(nodes, &mut out);
     out
