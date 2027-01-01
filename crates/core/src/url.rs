@@ -1,15 +1,25 @@
 //! URL policy for links and images embedded in Markdown.
 //!
-//! Phase 1 rules (documented in DESIGN.md 5.1):
-//! - Links may be relative references (same origin) or absolute `http`/`https`.
-//! - Images may only be relative references; external and `data:` images are rejected.
+//! This module implements the first of two stages. [`sanitize_url`] checks
+//! whether a reference has an allowed scheme and character form, but it is not
+//! the final rule for a document URL. `parse_markdown` uses it while building
+//! the tree; [`crate::resolve_links`] then applies the second stage against the
+//! displayed document (`page.rs`):
+//! - Links may be relative references below the deployment base or absolute
+//!   `http`/`https`. Root-absolute paths and local queries are rejected there.
+//! - Images may only be relative references below the deployment base; external
+//!   and `data:` images are rejected.
+//! - Fragments must match a generated heading id (`h-…`).
+//!
+//! Stage 1 rules (documented in DESIGN.md 5.1):
 //! - Control characters, whitespace, backslashes and protocol-relative `//` are rejected.
 //! - Percent escapes must be well formed; one round of decoding must not yield
 //!   a separator (`/`, `\`), a control character, or a residual `%`. The escape
 //!   decoder and the character rules are shared with the `page` value
 //!   (`segment.rs`), so Japanese names behave the same in links and in the URL.
 //!
-//! Relative path resolution against the deployment base is a Phase 2 concern.
+//! Callers that render links outside `parse_markdown` + `resolve_links` must not
+//! treat [`sanitize_url`] as the complete document-link contract.
 
 /// Where a URL appears; links and images have different policies.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -18,7 +28,18 @@ pub enum UrlContext {
     Image,
 }
 
-/// Returns the URL unchanged when it is allowed in `context`.
+/// Returns the URL unchanged when it passes the first-stage scheme and format rules.
+///
+/// This function deliberately keeps the published pre-Phase-2 behaviour: it
+/// accepts base-relative forms such as `/assets/x.png`, `?page=index.md` and
+/// `#section` so callers can inspect the original text. The viewer does not
+/// render those examples as links. `parse_markdown` stores the accepted text,
+/// and [`crate::resolve_links`] is the stage that resolves or rejects a document
+/// URL against the displayed page. Treating this function as the final rule is
+/// a bug in the caller; use the full parse-and-resolve pipeline for rendering.
+///
+/// Images are still limited to relative references here; that part of the
+/// contract is final and is also enforced again by `page.rs`.
 pub fn sanitize_url(raw: &str, context: UrlContext) -> Option<String> {
     if raw.is_empty() {
         return None;

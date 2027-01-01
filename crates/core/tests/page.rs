@@ -1,5 +1,6 @@
 use ai1stmd_core::{
-    is_anchor_id, page_from_search, parse_markdown, resolve_links, DocumentPath, Node, PageError,
+    is_anchor_id, page_from_search, parse_markdown, resolve_links, sanitize_url, DocumentPath,
+    Node, PageError, UrlContext,
 };
 
 fn parse_path(raw: &str) -> Result<DocumentPath, PageError> {
@@ -290,6 +291,95 @@ fn link_href(nodes: &[Node]) -> Option<String> {
         Node::Link { href, .. } => Some(href.clone()),
         _ => None,
     })
+}
+
+#[test]
+fn sanitize_url_is_only_the_first_stage_of_the_document_contract() {
+    let page = DocumentPath::parse("docs/audit.md").unwrap();
+    for raw in [
+        "/assets/file.png",
+        "?page=index.md",
+        "#section",
+        "./next.md",
+        "https://example.com/x",
+    ] {
+        assert_eq!(
+            sanitize_url(raw, UrlContext::Link),
+            Some(raw.to_string()),
+            "stage 1 link: {raw}"
+        );
+    }
+    assert_eq!(
+        sanitize_url("/assets/x.png", UrlContext::Image),
+        Some("/assets/x.png".to_string())
+    );
+
+    // Stage 1 still stores those accepted forms in the tree. Only stage 2,
+    // against the open document, decides whether they survive as links.
+    let mut nodes =
+        parse_markdown("[root](/assets/file.png) [query](?page=index.md) [fragment](#section)")
+            .unwrap();
+    assert!(paragraph(&nodes)
+        .iter()
+        .any(|node| matches!(node, Node::Link { .. })));
+    resolve_links(&mut nodes, &page);
+    let children = paragraph(&nodes);
+    assert!(!children
+        .iter()
+        .any(|node| matches!(node, Node::Link { .. })));
+    for text in ["root", "query", "fragment"] {
+        assert!(children
+            .iter()
+            .any(|node| matches!(node, Node::Text(value) if value == text)));
+    }
+}
+
+#[test]
+fn resolve_links_applies_the_document_rules_after_sanitize_url() {
+    let nodes = resolved(
+        "[root](/assets/file.png) [query](?page=index.md) [fragment](#section) \
+         [doc](./next.md) [web](https://example.com/x) \
+         ![image](/assets/x.png) ![local](flow.svg)",
+        "docs/audit.md",
+    );
+    let children = paragraph(&nodes);
+    let links: Vec<(&str, &str)> = children
+        .iter()
+        .filter_map(|node| match node {
+            Node::Link { href, children, .. } => match children.as_slice() {
+                [Node::Text(text)] => Some((text.as_str(), href.as_str())),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        links,
+        vec![
+            ("doc", "./?page=docs/next.md"),
+            ("web", "https://example.com/x")
+        ]
+    );
+    let images: Vec<(&str, &str)> = children
+        .iter()
+        .filter_map(|node| match node {
+            Node::Image { src, alt, .. } => Some((alt.as_str(), src.as_str())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(images, vec![("local", "docs/flow.svg")]);
+    for text in ["root", "query", "fragment", "image"] {
+        assert!(children
+            .iter()
+            .any(|node| matches!(node, Node::Text(value) if value == text)));
+    }
+}
+
+#[test]
+fn external_href_is_preserved_for_attribute_assignment() {
+    let raw = "https://example.com/\"><a/onmouseover=alert(1)>";
+    let nodes = resolved(&format!("[外部]({raw})"), "docs/audit.md");
+    assert_eq!(link_href(&nodes).as_deref(), Some(raw));
 }
 
 #[test]

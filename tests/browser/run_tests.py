@@ -67,6 +67,17 @@ WIKILINK_AS_TEXT = (
     "[[docs/guide.md]]",
 )
 
+# S-3: a raw external href is kept on the attribute, never parsed as markup.
+# Quotes, angle brackets and an event-handler-looking suffix are all present;
+# `Element::set_attribute` must keep them inside one attribute value.
+HOSTILE_LINK = 'https://example.com/"><a/onmouseover=alert(1)>'
+HOSTILE_LINK_DOC = f"""# 属性の確認
+
+[外部]({HOSTILE_LINK}) を開きます。
+
+`{HOSTILE_LINK}` はコードとして表示されます。
+"""
+
 HERE = Path(__file__).resolve().parent
 workspace = tempfile.TemporaryDirectory()
 BASE = workspace.name
@@ -1638,6 +1649,43 @@ def check_wikilinks(session, browser, site):
            md_requests() == ["GET " + base + "docs/guide.md"], md_requests())
 
 
+def check_link_attributes(session, browser):
+    """S-3: keep the raw href and never turn its characters into attributes."""
+    base = "/linkattrs/"
+    reset_log()
+    state = navigate(session, browser, page_url(base, "docs/linkattrs.md"))
+    snap = snapshot(session, browser)
+    external = next((link for link in body_links(snap) if link["text"] == "外部"), None)
+    record("外部リンク: 生のhrefを属性に保持",
+           state == "ready" and external is not None and
+           external["attr"] == HOSTILE_LINK, external)
+    record("外部リンク: noopener noreferrer",
+           external is not None and external["rel"] == "noopener noreferrer", external)
+    dom = browser.evaluate(session, """(() => {
+      const link = [...document.querySelectorAll("#document a")].find(
+        (a) => a.textContent.trim() === "外部");
+      return {
+        attribute: link ? link.getAttribute("href") : null,
+        onmouseover: document.querySelectorAll("#document [onmouseover]").length,
+        scripts: document.querySelectorAll("#document script").length,
+        images: document.querySelectorAll("#document img").length
+      };
+    })()""")
+    record("外部リンク: href属性に引用符と山括弧をそのまま保持",
+           dom["attribute"] == HOSTILE_LINK, dom)
+    record("外部リンク: 属性をDOMへ展開しない",
+           dom["onmouseover"] == 0 and dom["scripts"] == 0 and dom["images"] == 0, dom)
+    record("外部リンク: 原文一致", snap["sourceText"] == HOSTILE_LINK_DOC,
+           f"{len(snap['sourceText'])} vs {len(HOSTILE_LINK_DOC)}")
+    hosts = sorted({
+        event["params"]["request"]["url"].split("/")[2]
+        for event in browser.take_events("Network.requestWillBeSent")
+        if "://" in event["params"]["request"]["url"]
+    })
+    record("外部リンク: 外部ホストへの通信なし",
+           hosts == ["127.0.0.1:" + str(PORT)], hosts)
+
+
 SEARCH_TYPE = """
 (() => {
   const input = document.querySelector("#documents search input");
@@ -2095,6 +2143,17 @@ def main():
         "# AI1stMD\n\n## Documents\n\n- [Home](./index.md): 現在の文書\n",
         encoding="utf-8")
 
+    # S-3: one article carries a hostile-looking external href. The link text
+    # is harmless, but its attribute is the exact source string.
+    linkattrs = Path(ROOT) / "linkattrs"
+    shutil.copytree(site, linkattrs)
+    (linkattrs / "docs" / "linkattrs.md").write_text(HOSTILE_LINK_DOC, encoding="utf-8")
+    (linkattrs / "llms.txt").write_text(
+        "# AI1stMD\n\n## Documents\n\n"
+        "- [Home](./index.md)\n"
+        "- [属性](docs/linkattrs.md)\n",
+        encoding="utf-8")
+
     searchhtml = Path(ROOT) / "searchhtml"
     shutil.copytree(site, searchhtml)
     (searchhtml / "docs" / "html.md").write_text(
@@ -2224,6 +2283,7 @@ def main():
         check_index_cases(session, browser)
         check_index_delay(session, browser)
         check_wikilinks(session, browser, site)
+        check_link_attributes(session, browser)
         check_search(session, browser)
         check_search_failures(session, browser)
         check_search_markup(session, browser)

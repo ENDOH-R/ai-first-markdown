@@ -41,6 +41,31 @@ FENCED_CODE = re.compile(r"```.*?```", re.S)
 MD_LINK = re.compile(r"!?\[[^\]]*\]\(([^)\n]+)\)")
 HTML_ATTR = re.compile(r'\b(?:href|src)="([^"]+)"')
 
+# The shell CSP and the HTTP header policy are kept here in one place. The
+# meta policy cannot carry `frame-ancestors`, so the `_headers` policy is the
+# same list with that directive appended. `'wasm-unsafe-eval'` is the only
+# eval-like allowance the viewer needs.
+META_CSP = (
+    "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; "
+    "style-src 'self'; img-src 'self'; object-src 'none'; "
+    "base-uri 'none'; form-action 'none'"
+)
+HEADERS_CSP = META_CSP + "; frame-ancestors 'none'"
+
+# Security headers every response under `/*` must carry, and the content types
+# that path-specific rules must keep declaring. Both lists are matched against
+# complete `_headers` blocks, so a header cannot be moved under another path.
+ROOT_SECURITY_HEADERS = (
+    "X-Content-Type-Options: nosniff",
+    "Referrer-Policy: strict-origin-when-cross-origin",
+    "Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=(), usb=()",
+    "X-Frame-Options: DENY",
+)
+SITE_CONTENT_TYPES = (
+    "Content-Type: text/markdown; charset=utf-8",
+    "Content-Type: application/wasm",
+)
+
 
 def validate_entry_name(name):
     """Reject archive names that could escape the extraction directory."""
@@ -414,6 +439,106 @@ def check_shell_language(files, language):
         raise ValueError(f"site/index.html lacks the {language} startup guidance")
 
 
+CSP_META_TAG = f'<meta http-equiv="Content-Security-Policy" content="{META_CSP}">'
+SHELL_HEAD = (
+    "<!doctype html>",
+    '<html lang="{language}">',
+    "<head>",
+    '<meta charset="utf-8">',
+    '<meta name="viewport" content="width=device-width,initial-scale=1">',
+    CSP_META_TAG,
+)
+
+
+def check_shell_csp(html, name):
+    """Require the fixed shell header, varying only the document language.
+
+    Hosts that ignore `_headers` (GitHub Pages, for example) rely on this meta
+    element, so its line must match exactly and the policy token must appear
+    only once: a second copy hidden in a comment or `<template>` would make
+    the policy ambiguous.
+    """
+    lines = tuple(html.splitlines())
+    accepted = tuple(
+        tuple(line.replace("{language}", language) for line in SHELL_HEAD)
+        for language in LANGUAGES
+    )
+    if lines[:len(SHELL_HEAD)] not in accepted:
+        raise ValueError(
+            f"{name} does not start with the fixed shell header and meta Content-Security-Policy")
+    if html.lower().count("content-security-policy") != 1:
+        raise ValueError(f"{name} must contain exactly one meta Content-Security-Policy")
+
+
+def security_header_blocks(text):
+    """Split `_headers` text into (rule, indented headers) blocks.
+
+    A rule owns the indented lines that follow it. An indented line before any
+    rule, or a rule written indented under another rule, cannot apply where it
+    looks like it does, so parsing the file this way keeps a header bound to
+    the path that actually governs it. Rules must also begin with `/`, which
+    keeps a header that lost its indentation from being read as a path.
+    """
+    blocks = []
+    current = None
+    for number, raw in enumerate(text.splitlines(), 1):
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        if raw[0].isspace():
+            if current is None:
+                raise ValueError(
+                    f"site/_headers line {number} has a header before any rule")
+            current[1].append(line)
+        else:
+            if not line.startswith("/"):
+                raise ValueError(
+                    f"site/_headers line {number} is not a path rule: {line!r}")
+            current = (line, [])
+            blocks.append(current)
+    return blocks
+
+
+def check_security_headers(text):
+    """Require the complete HTTP CSP on `/*` and the fixed declarations.
+
+    The header line must stay indented beneath the `/*` rule: moving it under
+    another path, or indenting `/*` itself, silently narrows or drops the
+    policy, so both cases are rejected here.
+    """
+    blocks = security_header_blocks(text)
+    roots = [headers for rule, headers in blocks if rule == "/*"]
+    if len(roots) != 1:
+        raise ValueError("site/_headers must contain exactly one '/*' rule")
+    headers = roots[0]
+    for line in ROOT_SECURITY_HEADERS:
+        if headers.count(line) != 1:
+            raise ValueError(
+                f"site/_headers '/*' rule must declare {line!r} exactly once")
+    expected = f"Content-Security-Policy: {HEADERS_CSP}"
+    policies = [line for line in headers
+                if line.lower().startswith("content-security-policy:")]
+    if policies != [expected]:
+        raise ValueError(
+            f"site/_headers '/*' rule must declare exactly {expected!r}")
+    elsewhere = [line for rule, lines in blocks if rule != "/*" for line in lines
+                 if line.lower().startswith("content-security-policy:")]
+    if elsewhere:
+        raise ValueError(
+            "site/_headers declares Content-Security-Policy outside the '/*' rule")
+    declared = [line for _, lines in blocks for line in lines]
+    for line in SITE_CONTENT_TYPES:
+        if line not in declared:
+            raise ValueError(f"site/_headers lacks {line!r}")
+
+
+def validate_shell_sources():
+    """Check both language shells in the checkout, not just the requested one."""
+    for language in LANGUAGES:
+        path = site_source(language, "index.html")
+        check_shell_csp(path.read_text(encoding="utf-8"), str(path.relative_to(ROOT)))
+
+
 def validate_distribution(files, language):
     check_private_paths(files)
     expected = set(distribution_paths(language))
@@ -424,16 +549,10 @@ def validate_distribution(files, language):
     if language not in LANGUAGES:
         raise ValueError(f"Unknown language: {language!r}")
     check_shell_language(files, language)
-    headers = files["site/_headers"].decode("utf-8")
-    for line in (
-        "X-Content-Type-Options: nosniff",
-        "X-Frame-Options: DENY",
-        "Content-Security-Policy: frame-ancestors 'none'",
-        "Content-Type: text/markdown; charset=utf-8",
-        "Content-Type: application/wasm",
-    ):
-        if line not in headers:
-            raise ValueError(f"site/_headers lacks {line!r}")
+    check_shell_csp(
+        files["site/index.html"].decode("utf-8"), f"site/index.html ({language})"
+    )
+    check_security_headers(files["site/_headers"].decode("utf-8"))
     check_internal_links(files)
 
 
@@ -572,6 +691,7 @@ def main():
     parser.add_argument("--browser", action="store_true", help="run Chrome on extracted sites")
     args = parser.parse_args()
     languages = LANGUAGES if args.lang == "all" else (args.lang,)
+    validate_shell_sources()
     dist = ROOT / "dist"
     dist.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=dist) as tmp:

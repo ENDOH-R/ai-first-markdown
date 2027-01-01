@@ -93,7 +93,7 @@ IDは見出しの文字列から作るため、**見出しを改名する、前�
 
 - リポジトリを接続する場合はビルドコマンドを空にし、出力ディレクトリを `site` にします。または、展開した `site/` の中身をDirect Uploadで配備します。`index.html` は余分な `site/` 階層の下ではなく、配備ルート直下に置きます。
 - 通常は `https://<project>.pages.dev/` または独自ドメインのルートで公開されます。ビューアはサブディレクトリ基点にも対応しますが、Cloudflare Pages自体がその基点を提供するわけではありません。プロキシで `/project/` の下に置く場合は、ツリーを分割せず、全URLを再試験してください。
-- Cloudflare Pagesは配備ルートの `_headers` を読みます。サイトをサブパスに置く場合は、`_headers` の絶対パスのパターンを調整してください。同梱ファイルはMIMEに加え、`X-Content-Type-Options`、`Referrer-Policy`、`Permissions-Policy`、`X-Frame-Options`、`frame-ancestors` CSPを設定します。`Content-Type` は拡張子から設定・正規化される場合があるため、ヘッダーの上書きが受け入れられたと仮定せず、配備後の応答を確認します。
+- Cloudflare Pagesは配備ルートの `_headers` を読みます。サイトをサブパスに置く場合は、`_headers` の絶対パスのパターンを調整してください。同梱ファイルはMIMEに加え、`X-Content-Type-Options`、`Referrer-Policy`、`Permissions-Policy`、`X-Frame-Options` と、`default-src 'self'`・`script-src 'self' 'wasm-unsafe-eval'`・`frame-ancestors 'none'` を含む完全なCSPを設定します。HTMLのmeta CSPも同じ許可リストで、head内のscriptより前にあります。`_headers` を解釈しないホストではmeta CSPだけが実効ポリシーになるため、配布ZIPの生成時に両方を検査します。`Content-Type` は拡張子から設定・正規化される場合があるため、ヘッダーの上書きが受け入れられたと仮定せず、配備後の応答を確認します。
 - `https://<project>.pages.dev/`、`.../?page=docs/guide.md`、`.../index.md`、`.../llms.txt`、`.../viewer/ai1stmd_bg.wasm` を確認します。`curl -sSI` で `text/markdown; charset=utf-8`、`text/plain; charset=utf-8`、`application/wasm` を確かめ、Markdownが転送やHTML表示になっていないことも確認します。
 
 ## リポジトリから配布ZIPを作る

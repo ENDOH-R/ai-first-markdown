@@ -15,7 +15,9 @@ from scripts.package import (
     BINDINGS,
     DOCS,
     DOCS_EN,
+    HEADERS_CSP,
     LANGUAGES,
+    META_CSP,
     PageValueError,
     ROOT,
     SITE,
@@ -24,6 +26,8 @@ from scripts.package import (
     check_bindgen_version,
     check_internal_links,
     check_private_paths,
+    check_security_headers,
+    check_shell_csp,
     check_shell_language,
     distribution_paths,
     docs_for,
@@ -33,6 +37,8 @@ from scripts.package import (
     page_parameter,
     referenced_path,
     site_source,
+    validate_distribution,
+    validate_shell_sources,
     verify,
     verify_deterministic,
     workspace_version,
@@ -42,6 +48,29 @@ from scripts.package import (
 def cjk_characters(text):
     return sorted({ch for ch in text
                    if "\u3040" <= ch <= "\u30ff" or "\u4e00" <= ch <= "\u9fff"})
+
+
+def distribution_map(language):
+    """The files `distribution_files` would pass to `validate_distribution`."""
+    files = {}
+    for name in distribution_paths(language):
+        if name == "THIRD-PARTY-NOTICES.txt":
+            data = b"Third-party notices\n"
+        elif name.rsplit("/", 1)[-1] in BINDINGS:
+            data = b"\0asm\1\0\0\0"
+        elif name.startswith("site/"):
+            data = site_source(language, name[len("site/"):]).read_bytes()
+        else:
+            data = (ROOT / name).read_bytes()
+        files[name] = data
+    return files
+
+
+def first_meta_csp(html):
+    match = re.search(r'<meta http-equiv="Content-Security-Policy"[^>]*>', html)
+    if match is None:
+        raise AssertionError("shell has no meta CSP")
+    return match.group(0)
 
 
 def load_language_checker():
@@ -190,14 +219,115 @@ class DistributionTests(unittest.TestCase):
     def test_security_headers_are_declared(self):
         headers = (ROOT / "site" / "_headers").read_text(encoding="utf-8")
         self.assertIn("/*", headers.splitlines())
-        for line in (
-            "X-Content-Type-Options: nosniff",
-            "Referrer-Policy: strict-origin-when-cross-origin",
-            "Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=(), usb=()",
-            "X-Frame-Options: DENY",
-            "Content-Security-Policy: frame-ancestors 'none'",
+        self.assertIn(f"Content-Security-Policy: {HEADERS_CSP}", headers)
+        check_security_headers(headers)
+
+    def test_headers_require_the_complete_csp_and_reject_weakened_duplicates(self):
+        headers = (ROOT / "site" / "_headers").read_text(encoding="utf-8")
+        expected = f"Content-Security-Policy: {HEADERS_CSP}"
+        for broken in (
+            headers.replace(expected, "Content-Security-Policy: frame-ancestors 'none'"),
+            headers.replace("script-src 'self' 'wasm-unsafe-eval'",
+                            "script-src 'self' 'unsafe-eval'"),
+            headers.replace("default-src 'self'; ", ""),
+            headers.replace(expected, expected + "\n" + expected),
         ):
-            self.assertIn(line, headers)
+            with self.subTest(broken=broken.split("Content-Security-Policy: ")[-1]):
+                with self.assertRaises(ValueError):
+                    check_security_headers(broken)
+
+    def test_both_shells_put_the_exact_meta_csp_before_scripts(self):
+        validate_shell_sources()
+        for language in LANGUAGES:
+            html = site_source(language, "index.html").read_text(encoding="utf-8")
+            with self.subTest(language=language):
+                check_shell_csp(html, language)
+                self.assertIn(f'content="{META_CSP}"', html)
+                tag = first_meta_csp(html)
+                for broken in (
+                    html.replace(tag, "", 1),
+                    html.replace("script-src 'self' 'wasm-unsafe-eval'",
+                                 "script-src 'self' 'unsafe-eval'", 1),
+                    html.replace("<head>",
+                                 '<head>\n<script src="./viewer/early.js"></script>', 1),
+                    html.replace(tag, "", 1).replace("</head>", "</head>\n" + tag, 1),
+                    html.replace(tag, tag + tag, 1),
+                ):
+                    with self.assertRaises(ValueError):
+                        check_shell_csp(broken, language)
+
+    def test_shell_rejects_a_commented_out_or_duplicated_meta_csp(self):
+        """A hidden or ambiguous meta tag must not satisfy the policy check."""
+        for language in LANGUAGES:
+            html = site_source(language, "index.html").read_text(encoding="utf-8")
+            tag = first_meta_csp(html)
+            cases = {
+                "commented out": html.replace(tag, f"<!-- {tag} -->", 1),
+                "duplicate attribute": html.replace(
+                    tag, f'{tag[:-1]} content="default-src *">', 1),
+                "inert container": html.replace(
+                    tag, f"<noscript>{tag}</noscript>", 1),
+                "template container": html.replace(
+                    tag, f"<template>{tag}</template>", 1),
+            }
+            for label, broken in cases.items():
+                with self.subTest(language=language, case=label):
+                    self.assertIn(tag[:25], broken)
+                    with self.assertRaises(ValueError):
+                        check_shell_csp(broken, language)
+
+    def test_headers_reject_a_csp_moved_beneath_another_rule(self):
+        """Only the `/*` block governs every response; indentation decides it."""
+        headers = (ROOT / "site" / "_headers").read_text(encoding="utf-8")
+        line = next(line for line in headers.splitlines()
+                    if line.strip() == f"Content-Security-Policy: {HEADERS_CSP}")
+        moved = headers.replace(line + "\n", "", 1).replace(
+            "/index.md\n", "/index.md\n" + line + "\n", 1)
+        self.assertIn(line, moved.splitlines())
+        with self.assertRaises(ValueError):
+            check_security_headers(moved)
+        indented = headers.replace("/*\n", "", 1).replace(
+            "/index.md\n", "/index.md\n  /*\n", 1)
+        with self.assertRaises(ValueError):
+            check_security_headers(indented)
+
+    def test_distribution_rejects_a_missing_meta_or_incomplete_header_csp(self):
+        for language in LANGUAGES:
+            with self.subTest(language=language):
+                files = distribution_map(language)
+                validate_distribution(files, language)
+
+                broken_headers = dict(files)
+                broken_headers["site/_headers"] = files["site/_headers"].replace(
+                    f"Content-Security-Policy: {HEADERS_CSP}".encode(),
+                    b"Content-Security-Policy: frame-ancestors 'none'",
+                )
+                with self.assertRaises(ValueError):
+                    validate_distribution(broken_headers, language)
+
+                html = files["site/index.html"].decode("utf-8")
+                broken_shell = dict(files)
+                broken_shell["site/index.html"] = html.replace(
+                    first_meta_csp(html), "", 1).encode("utf-8")
+                with self.assertRaises(ValueError):
+                    validate_distribution(broken_shell, language)
+
+                text = files["site/_headers"].decode("utf-8")
+                line = next(line for line in text.splitlines()
+                            if line.strip() == f"Content-Security-Policy: {HEADERS_CSP}")
+                moved_headers = dict(files)
+                moved_headers["site/_headers"] = text.replace(
+                    line + "\n", "", 1).replace(
+                    "/index.md\n", "/index.md\n" + line + "\n", 1).encode("utf-8")
+                with self.assertRaises(ValueError):
+                    validate_distribution(moved_headers, language)
+
+                commented_shell = dict(files)
+                commented_shell["site/index.html"] = html.replace(
+                    first_meta_csp(html),
+                    f"<!-- {first_meta_csp(html)} -->", 1).encode("utf-8")
+                with self.assertRaises(ValueError):
+                    validate_distribution(commented_shell, language)
 
     def test_site_manifest_covers_existing_public_files(self):
         self.assertEqual(len(SITE), len(set(SITE)))
@@ -735,6 +865,14 @@ class BrowserHarnessTests(unittest.TestCase):
                            "GET /project/docs/使い方.md\n", encoding="utf-8")
             self.assertEqual(checker.document_requests(log),
                              ["/docs/guide.md", "/project/docs/使い方.md"])
+
+    def test_run_tests_keeps_the_raw_external_href_and_rejects_injected_attributes(self):
+        run_tests = load_run_tests()
+        source = inspect.getsource(run_tests.check_link_attributes)
+        self.assertIn("getAttribute(\"href\")", source)
+        self.assertIn('"#document [onmouseover]"', source)
+        self.assertIn('"#document script"', source)
+        self.assertIn("HOSTILE_LINK", inspect.getsource(run_tests.main))
 
     def test_run_tests_judges_the_contents_by_fragment_not_by_heading_index(self):
         """R3: the list has no level 1 title, so its indexes are one lower."""
