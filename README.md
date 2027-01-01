@@ -1,6 +1,6 @@
 # AI1stMD
 
-[日本語](https://github.com/ENDOH-R/ai-first-markdown/blob/main/README.ja.md) · [Live demo](https://endoh-r.github.io/ai-first-markdown/en/) · [English ZIP](https://github.com/ENDOH-R/ai-first-markdown/releases/download/v0.2.0/ai1stmd-0.2.0-en.zip) · [Japanese ZIP](https://github.com/ENDOH-R/ai-first-markdown/releases/download/v0.2.0/ai1stmd-0.2.0.zip)
+[日本語](https://github.com/ENDOH-R/ai-first-markdown/blob/main/README.ja.md) · [Live demo](https://endoh-r.github.io/ai-first-markdown/en/) · [English ZIP](https://github.com/ENDOH-R/ai-first-markdown/releases/download/v0.3.0/ai1stmd-0.3.0-en.zip) · [Japanese ZIP](https://github.com/ENDOH-R/ai-first-markdown/releases/download/v0.3.0/ai1stmd-0.3.0.zip)
 
 ## Update a website by uploading one Markdown file
 
@@ -34,9 +34,7 @@ Links under `## Documents` in `llms.txt` also appear as the viewer's document li
 
 Every heading gets a fixed id that the viewer derives from its text, and the link beside a heading shares it. Level 2 and 3 headings also appear in the in-page contents list, which scrolls to the chosen heading. A shared URL combines the document and the heading, like `…?page=docs/guide.md#h-add-a-page`, and opens at that heading. Because ids come from the heading text, renaming a heading or adding another one above it changes what an older shared URL points to (see the [guide](https://github.com/ENDOH-R/ai-first-markdown/blob/main/docs/guide.md)).
 
-**Document search in the development build (unavailable in v0.2.0)** — Type in the search box to search the listed titles and Markdown source in your browser. You can match part of a Japanese phrase or use any capitalization for English words. Search covers the first 50 documents up to 5 MiB in total. Your query stays in the browser. Reload the page to search updated files.
-
-The development build also lets you choose Auto, Light or Dark in the header. Use **Copy** beside a code block to copy it with its indentation and line breaks.
+**Search, themes and code copying** — Type in the search box to search the titles and Markdown source of the first 50 listed documents, up to 5 MiB in total. You can match part of a Japanese phrase or use any capitalization for English words. Your query stays in the browser. Reload the page to search updated files. The header offers Auto, Light or Dark. Auto follows your system appearance, and the choice is remembered when your browser allows storage. Use **Copy** beside a code block to copy it with its indentation and line breaks. If the browser blocks clipboard access, select the code and press ⌘C or Ctrl+C.
 
 ### Standard web hosting
 

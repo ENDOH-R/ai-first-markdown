@@ -1,6 +1,6 @@
 # AI1stMD
 
-[English](https://github.com/ENDOH-R/ai-first-markdown/blob/main/README.md) · [デモ](https://endoh-r.github.io/ai-first-markdown/) · [日本語版ZIP](https://github.com/ENDOH-R/ai-first-markdown/releases/download/v0.2.0/ai1stmd-0.2.0.zip) · [英語版ZIP](https://github.com/ENDOH-R/ai-first-markdown/releases/download/v0.2.0/ai1stmd-0.2.0-en.zip)
+[English](https://github.com/ENDOH-R/ai-first-markdown/blob/main/README.md) · [デモ](https://endoh-r.github.io/ai-first-markdown/) · [日本語版ZIP](https://github.com/ENDOH-R/ai-first-markdown/releases/download/v0.3.0/ai1stmd-0.3.0.zip) · [英語版ZIP](https://github.com/ENDOH-R/ai-first-markdown/releases/download/v0.3.0/ai1stmd-0.3.0-en.zip)
 
 ## Markdownを更新するだけで公開できる
 
@@ -34,9 +34,7 @@ ZIPを解凍し、`site/index.md` を自分の文章に書き換えます。**`s
 
 各見出しには、ビューアが本文から作る固定のIDが付き、見出しの脇のリンクから共有できます。レベル2・3の見出しはページ内の目次にも並び、選ぶとその位置へ移動します。共有URLは `…?page=docs/guide.md#h-x76f8-x5bfe-x30ea-x30f3-x30af` のように文書と見出しを組み合わせた形で、開いたときに該当の見出しへ移動します。IDは見出しの文字列から作るため、見出しを改名したり前に別の見出しを足したりすると、以前の共有URLは別の場所を指します（[利用ガイド](https://github.com/ENDOH-R/ai-first-markdown/blob/main/docs/guide.ja.md)参照）。
 
-**開発版の文書検索（公開中の v0.2.0 には未収録）**　検索欄に入力すると、ブラウザが一覧の文書名と Markdown 原文を検索します。日本語の一部や大文字・小文字を区別しない英単語で探せます。対象は先頭50件、合計5 MiBまでです。検索語は送信されません。原文を更新したら、ページを再読み込みして検索してください。
-
-開発版では、ヘッダーの「テーマ」で自動・ライト・ダークを選べます。コード例は「コピー」で改行やインデントごとコピーできます。
+**文書検索・テーマ・コードのコピー**　検索欄に入力すると、ブラウザが一覧にある先頭50件の文書名と Markdown 原文（合計5 MiBまで）を検索します。日本語の一部や大文字・小文字を区別しない英単語で探せます。検索語は送信されません。原文を更新したら、ページを再読み込みして検索してください。ヘッダーの「テーマ」では自動・ライト・ダークを選べます。自動は端末の外観に従い、ブラウザが保存を許可していれば選択を記憶します。コード例は「コピー」で改行やインデントごとコピーできます。ブラウザがクリップボードを拒否した場合は、コードを選択して ⌘C または Ctrl+C でコピーしてください。
 
 ### 一般的なホスティング
 

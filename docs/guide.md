@@ -11,9 +11,9 @@
 
 The viewer needs JavaScript and WebAssembly. If the startup script does not begin within 8 seconds, or WASM initialization does not finish within 15 seconds, the viewer shows a hint pointing to the original Markdown and `llms.txt`. Initialization that completes after the deadline does not replace that hint or fetch the document. Markdown files and the index are directly readable without JavaScript.
 
-## Search, themes and code copying in the development build
+## Search, themes and code copying
 
-These features are unavailable in the v0.2.0 release.
+These features are available from v0.3.0.
 
 - **Search** the titles and Markdown source of the first 50 listed documents, up to 5 MiB in total. Queries stay in your browser. Reload the page to search updated files.
 - **Theme** defaults to Auto and follows your system appearance. Choose Light or Dark to keep a fixed theme. If your browser allows storage, other pages on the same origin remember your choice.
@@ -29,7 +29,7 @@ The list keeps the first 50 entries: a repeated target keeps its first entry, an
 
 ### Update a step in a product manual
 
-In the development build, create two files in `site/docs/` for a fictional desk lamp manual.
+Create two files in `site/docs/` for a fictional desk lamp manual.
 
 - Start `操作手順.md` with `# Setup and switching on`. Leave a blank line and write “Press the round button to switch the lamp on.”
 - Start `care.md` with `## Everyday care`. Leave a blank line and write “Wipe the lens with a dry, soft cloth in small circles.”
