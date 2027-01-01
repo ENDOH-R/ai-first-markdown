@@ -858,6 +858,67 @@ class BrowserHarnessTests(unittest.TestCase):
         self.assertIn('Path(ROOT) / "slowimg"', main)
         self.assertIn("check_slow_images(session, browser)", main)
 
+    def test_programmatic_scroll_starts_from_the_painted_heading(self):
+        """CI: a scroll driven before the first jump was painted went back.
+
+        `navigate_drawn` stops at the drawn dataset, which can be a frame ahead
+        of the placement: the browser's own fragment navigation still had to
+        run. The scroll made then looked like the page placing the heading, so
+        the viewer kept following and took the position back once the image
+        settled. The scroll has to start from a heading that has held still on
+        screen, and it has to reach zero at once.
+        """
+        run_tests = load_run_tests()
+        source = inspect.getsource(run_tests.check_slow_images)
+        block = source.split("# --- a programmatic scroll", 1)[1]
+        block = block.split("# --- a wheel gesture", 1)[0]
+        scroll = block.split("record(", 1)[0]
+        self.assertIn("pending = image_state(session, browser)", scroll)
+        self.assertIn("painted = wait_painted_heading(session, browser, target)", scroll)
+        self.assertIn('pending["complete"] is False', block)
+        self.assertIn("immediate = scroll_to_top(session, browser)", scroll)
+        # One move, once: a failed scroll is recorded, never retried.
+        self.assertEqual(scroll.count("scroll_to_top"), 1)
+        self.assertEqual(scroll.count("wait_painted_heading"), 1)
+        # The image is still pending while the scroll is made, not after it.
+        self.assertLess(scroll.index("pending = image_state"), scroll.index("scroll_to_top"))
+        self.assertLess(scroll.index("wait_painted_heading"), scroll.index("scroll_to_top"))
+        # The checks stay as strict as before: zero at once, zero after, and
+        # the position the reader left untouched.
+        for condition in ("painted is not None and placed[\"scrollY\"] > 0 and",
+                          "immediate == 0 and scrolled == 0",
+                          'after["scrollY"] == scrolled',
+                          'after["documentHeight"] > placed["documentHeight"]'):
+            self.assertIn(condition, block, condition)
+        self.assertNotIn("tolerance=", source)
+        # The wheel starts from the same painted frame, so its own placement
+        # cannot be mistaken for the gesture.
+        wheel = source.split("# --- a wheel gesture", 1)[1]
+        self.assertIn("painted = wait_painted_heading(session, browser, target)",
+                      wheel.split("Input.synthesizeScrollGesture", 1)[0])
+        self.assertIn('pending["complete"] is False', wheel.split("record(", 1)[1])
+        after_wheel = source.split("Input.synthesizeScrollGesture", 1)[1]
+        self.assertIn("painted is not None and placed > 0 and at_bottom", after_wheel)
+        # The wait is measured over animation frames and gives up by itself.
+        self.assertIn("requestAnimationFrame", run_tests.PAINTED_HEADING)
+        self.assertIn("performance.now() + limit", run_tests.PAINTED_HEADING)
+        self.assertIn("resolve(null)", run_tests.PAINTED_HEADING)
+        self.assertNotIn("setTimeout(sample", run_tests.PAINTED_HEADING)
+        stub = StubBrowser(None)
+        self.assertIsNone(run_tests.wait_painted_heading(None, stub, "h-x", timeout=0.05))
+        self.assertIn('"h-x"', stub.expressions[0])
+        self.assertIn("requestAnimationFrame", stub.expressions[0])
+        painted = {"top": 16, "scrollY": 1090, "frames": 3}
+        answered = StubBrowser(painted)
+        self.assertEqual(run_tests.wait_painted_heading(None, answered, "h-x", timeout=0.05),
+                         painted)
+        # The move and the read share one task, so a pending placement cannot
+        # cancel the scroll after the test has already moved on.
+        self.assertIn("window.scrollTo(0, 0)", run_tests.SCROLL_TO_TOP)
+        self.assertIn("Math.round(window.scrollY)", run_tests.SCROLL_TO_TOP)
+        read = StubBrowser(0)
+        self.assertEqual(run_tests.scroll_to_top(None, read), 0)
+
     def test_wheel_regression_moves_up_from_the_bottom(self):
         """R5: the wheel gesture has to go up, and still not be taken back.
 

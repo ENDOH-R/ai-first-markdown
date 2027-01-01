@@ -694,6 +694,90 @@ def navigate_drawn(session, browser, url, timeout=30.0):
     return "ready" if drawn else "timeout"
 
 
+# The jump to a shared heading, and a scroll driven from a test, are only
+# comparable once the first placement is on screen. `navigate_drawn` stops at
+# the drawn article, which can still be ahead of that frame: the browser's own
+# fragment navigation runs later, so a scroll issued before it is not the
+# reader's yet. These helpers read the placement over animation frames instead
+# of sleeping, and report it rather than waiting longer than they are allowed.
+PAINTED_HEADING = """
+new Promise((resolve) => {
+  const anchor = %s;
+  const frames = %d;
+  const limit = %d;
+  const deadline = performance.now() + limit;
+  const guard = setTimeout(() => resolve(null), limit + 1000);
+  let lastTop = null;
+  let lastY = null;
+  let stable = 0;
+  const sample = () => {
+    const target = document.getElementById(anchor);
+    if (target === null) {
+      lastTop = null;
+      lastY = null;
+      stable = 0;
+    } else {
+      const top = Math.round(target.getBoundingClientRect().top);
+      const y = Math.round(window.scrollY);
+      const height = document.documentElement.clientHeight;
+      const total = document.documentElement.scrollHeight;
+      const placed = (top >= 0 && top <= %d) ||
+        (top >= 0 && top < height && total > 0 && y + height >= total - 1);
+      stable = placed && top === lastTop && y === lastY ? stable + 1 : 0;
+      lastTop = top;
+      lastY = y;
+      if (stable >= frames) {
+        clearTimeout(guard);
+        return resolve({top: top, scrollY: y, frames: stable + 1});
+      }
+    }
+    if (performance.now() > deadline) {
+      clearTimeout(guard);
+      return resolve(null);
+    }
+    requestAnimationFrame(sample);
+  };
+  requestAnimationFrame(sample);
+})
+"""
+
+# Same tolerance as `at_top`: the viewer puts the heading one scroll margin from
+# the top, and the browser's own jump to a fragment may land at the very top.
+PAINTED_TOP = 40
+
+# The position is read in the same task as the move, so a page that was not yet
+# placed cannot pass by cancelling the scroll later.
+SCROLL_TO_TOP = """
+(() => {
+  window.scrollTo(0, 0);
+  return Math.round(window.scrollY);
+})()
+"""
+
+
+def wait_painted_heading(session, browser, anchor, timeout=5.0, frames=2):
+    """Wait until the initial jump to `anchor` is painted, and report it.
+
+    A programmatic scroll is only the reader's once the page has stopped moving
+    on its own. Until the jump has been painted for a whole animation frame, the
+    browser's pending fragment navigation can still place the heading again
+    after the scroll, which the viewer has to read as its own correction.
+    Returns the placement seen on the last frame, or None when the heading
+    never held still inside the viewport, so the caller records a failure.
+    """
+    limit = int(timeout * 1000)
+    expression = PAINTED_HEADING % (json.dumps(anchor), frames, limit, PAINTED_TOP)
+    try:
+        return browser.evaluate(session, expression, timeout=timeout + 5.0)
+    except CDPError:
+        return None
+
+
+def scroll_to_top(session, browser):
+    """Move to the top and report where the page stands right after the move."""
+    return browser.evaluate(session, SCROLL_TO_TOP)
+
+
 def scroll_position(session, browser):
     return browser.evaluate(session, "Math.round(window.scrollY)")
 
@@ -1237,7 +1321,9 @@ def check_slow_images(session, browser):
     The article is drawn before its images have a height, so an image above the
     target moves the heading down after the first jump. The viewer repeats the
     jump while the reader leaves the page alone, and never takes the page back
-    once the reader has moved it.
+    once the reader has moved it. Both reader moves start from the painted
+    heading: a scroll driven before the first jump is on screen would race the
+    placement and could never show which of the two moved the page.
     """
     guide = page_url("/slowimg/", "docs/guide.md")
     home = ORIGIN + "/"
@@ -1277,13 +1363,18 @@ def check_slow_images(session, browser):
                md_requests() == ["GET /slowimg/docs/guide.md"], md_requests())
 
         # --- a programmatic scroll is the reader's too --------------------
+        # The drawn article is not yet the placed heading: the jump and the
+        # browser's own fragment navigation can still be ahead, and a scroll
+        # made then looks like the page placing the heading, so the viewer keeps
+        # following and takes the position back once the image settles.
         navigate(session, browser, home)
         reset_log()
         state = navigate_drawn(session, browser, guide + "#" + target)
+        painted = wait_painted_heading(session, browser, target)
         placed = snapshot(session, browser)
-        browser.evaluate(session, "window.scrollTo(0, 0)")
-        time.sleep(0.2)
         pending = image_state(session, browser)
+        immediate = scroll_to_top(session, browser)
+        time.sleep(0.2)
         scrolled = scroll_position(session, browser)
         image = wait_image(session, browser)
         time.sleep(0.3)
@@ -1292,9 +1383,10 @@ def check_slow_images(session, browser):
                state == "ready" and pending is not None and
                pending["complete"] is False, pending)
         record("遅延画像: スクロール後に戻さない",
-               placed["scrollY"] > 0 and scrolled == 0 and after["scrollY"] == scrolled and
+               painted is not None and placed["scrollY"] > 0 and
+               immediate == 0 and scrolled == 0 and after["scrollY"] == scrolled and
                after["documentHeight"] > placed["documentHeight"],
-               (placed["scrollY"], scrolled, after["scrollY"],
+               (painted, placed["scrollY"], immediate, scrolled, after["scrollY"],
                 placed["documentHeight"], after["documentHeight"]))
 
         # --- a wheel gesture is the reader's own move ---------------------
@@ -1304,6 +1396,7 @@ def check_slow_images(session, browser):
         # whether the page was held or taken back.
         navigate(session, browser, home)
         state = navigate_drawn(session, browser, guide + "#" + target)
+        painted = wait_painted_heading(session, browser, target)
         placed = scroll_position(session, browser)
         bottom = snapshot(session, browser)
         pending = image_state(session, browser)
@@ -1324,11 +1417,12 @@ def check_slow_images(session, browser):
         at_bottom = (bottom["scrollY"] + bottom["viewportHeight"] >=
                      bottom["documentHeight"] - 1)
         record("遅延画像: ホイールは上へ動く",
-               placed > 0 and at_bottom and wheeled < placed,
+               painted is not None and placed > 0 and at_bottom and wheeled < placed,
                (placed, wheeled, bottom["scrollY"], bottom["viewportHeight"],
                 bottom["documentHeight"]))
         record("遅延画像: ホイールの位置を保つ",
-               state == "ready" and placed > 0 and wheeled < placed and
+               state == "ready" and painted is not None and placed > 0 and
+               wheeled < placed and
                held == wheeled and image is not None and
                image["complete"] is True and image["width"] > 0 and
                after["documentHeight"] > bottom["documentHeight"],
