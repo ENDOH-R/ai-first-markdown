@@ -1,6 +1,6 @@
 # AI1stMD
 
-[English](https://github.com/ENDOH-R/ai-first-markdown/blob/main/README.md) · [デモ](https://endoh-r.github.io/ai-first-markdown/) · [日本語版ZIP](https://github.com/ENDOH-R/ai-first-markdown/releases/download/v0.4.0/ai1stmd-0.4.0.zip) · [英語版ZIP](https://github.com/ENDOH-R/ai-first-markdown/releases/download/v0.4.0/ai1stmd-0.4.0-en.zip)
+[English](https://github.com/ENDOH-R/ai-first-markdown/blob/main/README.md) · [デモ](https://endoh-r.github.io/ai-first-markdown/) · [日本語版ZIP](https://github.com/ENDOH-R/ai-first-markdown/releases/download/v0.4.1/ai1stmd-0.4.1.zip) · [英語版ZIP](https://github.com/ENDOH-R/ai-first-markdown/releases/download/v0.4.1/ai1stmd-0.4.1-en.zip)
 
 ## Markdownを更新するだけで公開できる
 

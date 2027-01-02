@@ -1,6 +1,6 @@
 # AI1stMD
 
-[日本語](https://github.com/ENDOH-R/ai-first-markdown/blob/main/README.ja.md) · [Live demo](https://endoh-r.github.io/ai-first-markdown/en/) · [English ZIP](https://github.com/ENDOH-R/ai-first-markdown/releases/download/v0.4.0/ai1stmd-0.4.0-en.zip) · [Japanese ZIP](https://github.com/ENDOH-R/ai-first-markdown/releases/download/v0.4.0/ai1stmd-0.4.0.zip)
+[日本語](https://github.com/ENDOH-R/ai-first-markdown/blob/main/README.ja.md) · [Live demo](https://endoh-r.github.io/ai-first-markdown/en/) · [English ZIP](https://github.com/ENDOH-R/ai-first-markdown/releases/download/v0.4.1/ai1stmd-0.4.1-en.zip) · [Japanese ZIP](https://github.com/ENDOH-R/ai-first-markdown/releases/download/v0.4.1/ai1stmd-0.4.1.zip)
 
 ## Update a website by uploading one Markdown file
 
